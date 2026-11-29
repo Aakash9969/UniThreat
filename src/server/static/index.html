@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>UniThreat — Unidirectional Traffic IDS</title>
 <link rel="icon" href="/favicon.ico" type="image/svg+xml">
-<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/style.css?v=2">
 </head>
 <body>
 <div id="app">
@@ -30,12 +30,15 @@
         <span class="dot"></span><span id="capture-state">INIT</span>
       </span>
       <span class="pill" id="pill-model" title="Model state">MODEL: —</span>
+      <span class="pill" id="pill-network" title="Auto-detected local network">NET: —</span>
       <span class="pill" id="pill-ws" title="WebSocket">WS: —</span>
     </div>
 
     <div class="controls">
       <button id="btn-start" class="btn btn-start">Start capture</button>
       <button id="btn-stop"  class="btn btn-stop" disabled>Stop capture</button>
+      <a class="btn" href="/control" title="Choose demo or live capture mode">Setup</a>
+      <button id="btn-shutdown" class="btn btn-stop" title="Shut down the app and free the port">Shut down</button>
     </div>
   </header>
 
@@ -127,6 +130,12 @@
 </div>
 
 <div id="toasts"></div>
-<script src="/static/app.js?v=4"></script>
+<div id="shutdown-overlay" class="shutdown-overlay" hidden>
+  <div class="shutdown-card">
+    <h2>UniThreat is stopped</h2>
+    <p>The server is shut down and port 8000 is free. You can close this tab.</p>
+  </div>
+</div>
+<script src="/static/app.js?v=9"></script>
 </body>
 </html>

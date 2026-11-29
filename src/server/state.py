@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import ipaddress
-import socket
 import threading
 import time
+from dataclasses import replace
+from pathlib import Path
 from typing import Optional
 
 from src.alerts.manager import AlertManager
@@ -14,17 +15,9 @@ from src.capture.pipeline import CapturePipeline
 from src.capture.source import build_source_from_config
 from src.config import Config
 from src.ml.detector import safe_load
-
-
-def _primary_local_ip() -> Optional[str]:
-    """Best-effort primary outbound IPv4 (UDP connect - no packets sent)."""
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.settimeout(0.5)
-            s.connect(("192.0.2.1", 1))
-            return s.getsockname()[0]
-    except OSError:
-        return None
+from src.network import (
+    LocalNetwork, detect_local_network, primary_local_ip,
+)
 
 
 def direction_mismatch_warnings(cfg, local_ip: Optional[str]) -> list[str]:
@@ -89,7 +82,118 @@ class AppState:
         self._pipeline: Optional[CapturePipeline] = None
         self._pipeline_lock = threading.Lock()
         self._pipeline_error: Optional[str] = None
+
+        self._base_trusted_cidrs = list(config.capture.trusted_cidrs)
+        self._base_monitored_hosts = list(config.capture.monitored_hosts)
+        self.local_network: Optional[LocalNetwork] = detect_local_network()
+        if config.capture.auto_network and self.local_network is not None:
+            self._apply_network(self.local_network)
         self._capture_warnings: list[str] = self._direction_warnings()
+
+    def _apply_network(self, net: LocalNetwork) -> None:
+        cap = self.config.capture
+        cap.trusted_cidrs = list(self._base_trusted_cidrs)
+        cap.monitored_hosts = list(self._base_monitored_hosts)
+        if net.cidr not in cap.trusted_cidrs:
+            cap.trusted_cidrs.append(net.cidr)
+        if net.ip not in cap.monitored_hosts:
+            cap.monitored_hosts.append(net.ip)
+
+    def refresh_network(self) -> Optional[dict]:
+        """Re-detect the local subnet and reconfigure a running sensor.
+
+        Safe to call from a watcher thread. Returns a small report, or None if
+        the machine currently has no usable IPv4 address.
+        """
+        net = detect_local_network()
+        if net is None:
+            return None
+        previous = self.local_network
+        cap = self.config.capture
+        changed = cap.auto_network and (
+            previous is None or previous.cidr != net.cidr or
+            net.cidr not in cap.trusted_cidrs)
+        if changed:
+            self._apply_network(net)
+        self.local_network = net
+
+        restarted = False
+        if changed:
+            pipeline = self.pipeline
+            if pipeline is not None and pipeline.is_running and \
+                    pipeline.direction_filter.mode != "any":
+                self.stop_capture()
+                try:
+                    self.start_capture()
+                    restarted = True
+                except Exception as exc:
+                    self._pipeline_error = str(exc)
+        self._capture_warnings = self._direction_warnings()
+
+        report = {
+            "changed": changed,
+            "network": net.describe(),
+            "ip": net.ip,
+            "cidr": net.cidr,
+            "trusted_cidrs": list(cap.trusted_cidrs),
+            "monitored_hosts": list(cap.monitored_hosts),
+            "capture_restarted": restarted,
+            "warnings": list(self._capture_warnings),
+        }
+        self.hub.publish({"type": "network_changed", **report})
+        return report
+
+    def mode_status(self) -> dict:
+        """What the browser start page needs to render the current setup."""
+        cap = self.config.capture
+        pipeline = self.pipeline
+        return {
+            "mode": cap.backend,
+            "running": bool(pipeline and pipeline.is_running),
+            "interface": cap.interface,
+            "direction": cap.direction,
+            "pcap": cap.replay.pcap_path if cap.backend == "replay" else None,
+            "auto_network": cap.auto_network,
+            "network": self.local_network.describe() if self.local_network
+                       else None,
+            "warnings": list(self._capture_warnings),
+            "error": self._pipeline_error,
+        }
+
+    def apply_mode(self, mode: str, *, pcap: Optional[str] = None,
+                   interface: Optional[str] = None,
+                   direction: Optional[str] = None) -> dict:
+        """Switch the sensor mode from the browser and (re)start capture."""
+        if mode not in ("replay", "live"):
+            raise ValueError("mode must be 'replay' or 'live'")
+        cap = self.config.capture
+        if mode == "replay":
+            if not pcap:
+                raise ValueError("a pcap file is required for demo mode")
+            path = Path(pcap)
+            if not path.is_file():
+                raise ValueError(f"pcap file not found: {pcap}")
+            cap.backend = "replay"
+            cap.direction = "any"
+            cap.replay = replace(cap.replay, pcap_path=str(path))
+        else:
+            if direction is not None and direction not in (
+                    "outbound", "inbound", "any"):
+                raise ValueError("unknown direction: " + str(direction))
+            cap.backend = "live"
+            cap.interface = (interface or "").strip() or None
+            if direction is not None:
+                cap.direction = direction
+
+        pipeline = self.pipeline
+        if pipeline is not None and pipeline.is_running:
+            self.stop_capture()
+        self._pipeline_error = None
+        self.start_capture()
+        self._capture_warnings = self._direction_warnings()
+        report = self.mode_status()
+        self.hub.publish({"type": "mode_changed", **report})
+        return report
 
     def _on_pipeline_event(self, event: dict) -> None:
         """Pipeline thread events -> status bookkeeping + dashboard fan-out."""
@@ -116,7 +220,7 @@ class AppState:
                 "use direction: any."
             )
         warnings.extend(direction_mismatch_warnings(
-            self.config, _primary_local_ip()))
+            self.config, primary_local_ip()))
         return warnings
 
     def build_pipeline(self) -> CapturePipeline:
@@ -190,6 +294,11 @@ class AppState:
                 **(self.detector.info() if self.detector else {}),
             },
             "alerts": self.alerts.summary(),
+            "network": {
+                "ip": self.local_network.ip if self.local_network else None,
+                "cidr": self.local_network.cidr if self.local_network else None,
+                "auto": self.config.capture.auto_network,
+            },
             "persistence_error": self.persistence_error,
             "ws_clients": self.hub.n_clients,
         }

@@ -41,6 +41,16 @@ class EventHub:
         with self._lock:
             return len(self._clients)
 
+    def broadcast_shutdown(self) -> None:
+        """Tell every dashboard socket to close before the server stops."""
+        with self._lock:
+            clients = list(self._clients)
+        for q in clients:
+            try:
+                q.put_nowait({"type": "server_shutdown"})
+            except asyncio.QueueFull:
+                pass
+
     # -- pipeline side -------------------------------------------------------------
 
     def publish(self, event: dict) -> None:

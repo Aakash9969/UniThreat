@@ -28,6 +28,15 @@ class DirectionFilter:
                           for c in (trusted_cidrs or [])]
         self.hosts = [ipaddress.ip_address(h) for h in (monitored_hosts or [])]
 
+    def configure(self, trusted_cidrs: Optional[list[str]] = None,
+                  monitored_hosts: Optional[list[str]] = None) -> None:
+        """Reconfigure a live filter (used when the device changes network)."""
+        if trusted_cidrs is not None:
+            self.networks = [ipaddress.ip_network(c, strict=False)
+                             for c in trusted_cidrs]
+        if monitored_hosts is not None:
+            self.hosts = [ipaddress.ip_address(h) for h in monitored_hosts]
+
     def allows(self, pkt: PacketInfo) -> bool:
         if self.mode == "any":
             return True

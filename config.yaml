@@ -15,6 +15,10 @@ capture:
   # on top of this). Leave null to auto-build from `direction` settings.
   bpf_filter: null
   direction: "outbound"  # outbound | inbound | any
+  # Roaming: automatically add the device's CURRENT subnet (and IP) to the
+  # lists below, at launch and whenever the network changes. Set false to
+  # manage trusted_cidrs / monitored_hosts strictly by hand.
+  auto_network: true
   # For "outbound": only traffic ORIGINATING from these networks is analysed
   # (what leaves the protected enclave through the diode). IMPORTANT: this
   # must include the network you are actually on - roaming laptops change

@@ -27,6 +27,7 @@ class CaptureConfig:
     promiscuous: bool = True
     bpf_filter: Optional[str] = None
     direction: str = "outbound"      # outbound | inbound | any
+    auto_network: bool = True        # add the current local subnet automatically
     trusted_cidrs: list[str] = field(default_factory=list)
     monitored_hosts: list[str] = field(default_factory=list)
     replay: ReplayConfig = field(default_factory=ReplayConfig)

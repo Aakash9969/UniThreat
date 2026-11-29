@@ -98,6 +98,27 @@ def test_config_endpoint(client):
     assert cfg["detection"]["min_confidence"] == 0.55
 
 
+def test_control_page_and_app_status(client):
+    html = client.get("/control").text
+    assert "Start detection" in html
+    assert client.get("/static/control.js").status_code == 200
+    status = client.get("/api/app/status").json()
+    assert status["mode"] == "replay"
+    assert "network" in status and "running" in status
+
+
+def test_network_endpoint(client):
+    r = client.get("/api/network")
+    assert r.status_code == 200
+    body = r.json()
+    assert "auto" in body and "trusted_cidrs" in body
+    assert isinstance(body["trusted_cidrs"], list)
+    refresh = client.post("/api/network/refresh")
+    assert refresh.status_code in (200, 503)
+    if refresh.status_code == 200:
+        assert "cidr" in refresh.json()
+
+
 def test_health_endpoint(client):
     r = client.get("/health")
     assert r.status_code == 200

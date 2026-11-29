@@ -65,6 +65,22 @@ body {
 .btn:disabled { opacity: .35; cursor: not-allowed; }
 .btn-start { border-color: rgba(16,185,129,.5); color: var(--green); }
 .btn-stop  { border-color: rgba(239,68,68,.5);  color: var(--red); }
+.controls a.btn { text-decoration: none; }
+.btn.confirm { background: rgba(239,68,68,.14); }
+
+.shutdown-overlay {
+  position: fixed; inset: 0; z-index: 50;
+  display: grid; place-items: center;
+  background: rgba(6, 10, 15, .88);
+}
+.shutdown-overlay[hidden] { display: none; }
+.shutdown-card {
+  max-width: 460px; text-align: center;
+  padding: 30px 34px; border: 1px solid var(--border); border-radius: 14px;
+  background: var(--panel); box-shadow: 0 14px 36px rgba(0, 0, 0, .4);
+}
+.shutdown-card h2 { margin: 0 0 8px; font-size: 20px; letter-spacing: -.01em; }
+.shutdown-card p { margin: 0; color: #94a6b8; font-size: 13px; }
 
 /* ---------------- stat cards ---------------- */
 .cards {
@@ -120,7 +136,7 @@ canvas { display: block; width: 100%; }
   text-align: center; pointer-events: none;
 }
 .donut-num { font: 600 22px var(--mono); }
-.donut-label { color: var(--muted); font-size: 10.5px; text-transform: uppercase; letter-spacing: 1px; }
+.donut-label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 1px; }
 .verdict-list { list-style: none; margin: 10px 0 0; padding: 0; font-size: 11.5px; }
 .verdict-list li {
   display: flex; align-items: center; gap: 8px; padding: 3px 0;
@@ -181,7 +197,7 @@ table.flows { width: 100%; border-collapse: collapse; font: 12px var(--mono); }
 table.flows th {
   position: sticky; top: 0; z-index: 1;
   background: var(--panel-2); color: var(--muted);
-  text-align: left; font-weight: 600; font-size: 10.5px;
+  text-align: left; font-weight: 600; font-size: 11px;
   text-transform: uppercase; letter-spacing: 1px;
   padding: 8px 10px; border-bottom: 1px solid var(--border);
   white-space: nowrap;
@@ -208,12 +224,12 @@ button.mini-link {
   background: none; border: none; padding: 0; cursor: pointer; font: inherit;
 }
 .head-actions { display: flex; gap: 14px; align-items: center; }
-.dim { color: #55677a; font-size: 11px; margin-top: 6px; line-height: 1.5; }
+.dim { color: #8698aa; font-size: 11px; margin-top: 6px; line-height: 1.5; }
 .mini-check { color: var(--muted); font-size: 11.5px; display: inline-flex; gap: 5px; align-items: center; cursor: pointer; }
 
 /* ---------------- footer / toasts ---------------- */
 .foot {
-  margin-top: 16px; color: #55677a; font: 11px var(--mono);
+  margin-top: 16px; color: #8698aa; font: 11px var(--mono);
   text-align: center; letter-spacing: .3px; word-break: break-all;
 }
 

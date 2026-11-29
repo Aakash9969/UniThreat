@@ -105,12 +105,13 @@
   }
 
   // ------------------------------------------------------------------ WebSocket
-  let ws = null, wsRetryMs = 1000;
+  let ws = null, wsRetryMs = 1000, shuttingDown = false;
   function connectWS() {
     const proto = location.protocol === "https:" ? "wss" : "ws";
     ws = new WebSocket(`${proto}://${location.host}/ws`);
     ws.onopen = () => { wsRetryMs = 1000; setPill("pill-ws", "WS: live", "ok"); };
     ws.onclose = () => {
+      if (shuttingDown) return;
       setPill("pill-ws", "WS: retrying", "bad");
       setTimeout(connectWS, wsRetryMs);
       wsRetryMs = Math.min(wsRetryMs * 2, 15000);
@@ -161,6 +162,15 @@
         toastText(msg.error || "capture failed");
         pollStats();
         break;
+      case "server_shutdown":
+        shuttingDown = true;
+        break;
+      case "network_changed":
+        pollStats();
+        toastText("Network changed to " + msg.network +
+                  (msg.capture_restarted ? " — capture restarted" : ""),
+                  "network updated");
+        break;
       default:
         break;
     }
@@ -183,6 +193,11 @@
       running ? "ok" : (st.capture.error ? "bad" : ""));
     $("btn-start").disabled = running;
     $("btn-stop").disabled = !running;
+
+    const net = st.network || {};
+    setPill("pill-network", net.cidr
+      ? "NET: " + net.cidr + (net.auto ? " · auto" : "")
+      : "NET: —", net.cidr ? "ok" : "");
 
     const model = st.model || {};
     const metrics = model.metrics || {};
@@ -319,12 +334,14 @@
       buckets[cat] = (buckets[cat] || 0) + count;
     }
     const entries = Object.entries(buckets).sort((a, b) => b[1] - a[1]);
-    const total = entries.reduce((a, [, c]) => a + c, 0) || 1;
+    const realTotal = entries.reduce((a, [, c]) => a + c, 0);
+    const total = realTotal || 1;
     drawDonut($("verdict-donut"), entries.map(([cat, count]) =>
       ({ value: count, color: catColor[cat] || catColor["unknown-threat"] })));
 
     const threats = total - (buckets.benign || 0);
-    $("donut-threat-pct").textContent = Math.round((100 * threats) / total) + "%";
+    $("donut-threat-pct").textContent = realTotal
+      ? Math.round((100 * threats) / total) + "%" : "—";
 
     const list = $("verdict-list");
     list.innerHTML = entries.slice(0, 6).map(([cat, count]) => {
@@ -457,6 +474,41 @@
   $("btn-stop").addEventListener("click", async () => {
     try { await api("/api/capture/stop", { method: "POST" }); pollStats(); }
     catch (e) { toastText(String(e)); }
+  });
+  let shutdownConfirm = false;
+  $("btn-shutdown").addEventListener("click", async () => {
+    const btn = $("btn-shutdown");
+    if (!shutdownConfirm) {
+      shutdownConfirm = true;
+      btn.textContent = "Confirm shut down";
+      btn.classList.add("confirm");
+      window.setTimeout(() => {
+        shutdownConfirm = false;
+        btn.textContent = "Shut down";
+        btn.classList.remove("confirm");
+      }, 5000);
+      return;
+    }
+    shutdownConfirm = false;
+    btn.disabled = true;
+    btn.textContent = "Shutting down…";
+    try {
+      await api("/api/app/shutdown", { method: "POST" });
+    } catch (e) {
+      let stillUp = false;
+      try { stillUp = (await fetch("/health", { cache: "no-store" })).ok; }
+      catch (e2) { stillUp = false; }
+      if (stillUp) {
+        toastText(String(e), "could not shut down");
+        btn.disabled = false;
+        btn.textContent = "Shut down";
+        return;
+      }
+    }
+    if (ws) {
+      try { ws.onclose = null; ws.close(); } catch (e) { /* already gone */ }
+    }
+    $("shutdown-overlay").hidden = false;
   });
   $("btn-scope").addEventListener("click", async () => {
     store.scope = store.scope === "session" ? "history" : "session";

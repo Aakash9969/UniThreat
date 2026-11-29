@@ -116,13 +116,42 @@ src/
   dataset/                   CIC-IDS2017 loading & canonicalisation
   ml/                        training, evaluation, live detector
   alerts/                    dedup manager + SQLite store
-  server/                    FastAPI app, event hub, dashboard (static/)
+  server/                    FastAPI app, event hub, dashboard + start page (static/)
+  network.py                 current subnet detection (roaming/auto-config)
 scripts/                     download_data, train, run_server, replay_pcap,
-                             render_flows (demo), simulate_traffic
-tests/                       50 unit + integration tests (no NIC required)
+                             render_flows (demo), simulate_traffic,
+                             unithreat_app (headless launcher), install_shortcut.ps1
+UniThreat.vbs                double-click launcher (no console window)
+tests/                       75 unit + integration tests (no NIC required)
 models/                      trained artifacts (latest_model.joblib, metrics, report)
 data/                        datasets, alert DB, demo pcaps
 ```
+
+## App mode (Windows)
+
+![UniThreat start page — choose demo or live capture](docs/app-start.png)
+
+![UniThreat dashboard — live detections and browser controls](docs/app-dashboard.png)
+
+One click, then everything happens in the browser:
+
+* Double-click **`UniThreat`** on the desktop (or `UniThreat.vbs`). Create the
+  shortcut once with
+  `powershell -ExecutionPolicy Bypass -File scripts\install_shortcut.ps1`.
+  There is no desktop window: the launcher starts the sensor quietly and opens
+  `http://127.0.0.1:8000/control` in your browser.
+* The start page lets you pick **Demo replay** or **Live capture**, set the pcap
+  path or network interface/direction, and press **Start detection**. It then
+  takes you to the live dashboard.
+* The dashboard has a **Setup** link to switch modes and a **Shut down** button
+  (two clicks to confirm). Shutting down from the browser stops the server in
+  the launcher process and **frees port 8000** — no terminal command, ever.
+* The device's current IPv4 subnet is detected at launch and on network changes
+  (campus → cafe) and applied to the direction filter automatically. Disable
+  with `capture.auto_network: false` in `config.yaml`.
+
+Start it from a terminal (or for automation) with
+`python scripts/unithreat_app.py`. Auto-start on login is deliberately **off**.
 
 ## Quickstart
 
@@ -235,6 +264,12 @@ On the receiving side of the diode use `direction: "inbound"` with
 | GET  | `/api/alerts/export.csv` | CSV export |
 | GET  | `/api/model` | model metadata + hold-out metrics |
 | GET  | `/api/config` | effective configuration |
+| GET  | `/control` | browser start page (mode selection) |
+| GET  | `/api/app/status` | current mode, running state and detected network |
+| POST | `/api/app/start` | start demo or live capture (`mode`, `pcap`, `interface`, `direction`) |
+| POST | `/api/app/shutdown` | shut down the app from the browser (frees the port) |
+| GET  | `/api/network` | detected local IP/subnet and auto-network state |
+| POST | `/api/network/refresh` | re-detect the network and reconfigure the filter |
 | POST | `/api/capture/start` \| `/api/capture/stop` | control capture |
 | WS   | `/ws` | live events (snapshot, flow, alert, capture state) |
 
@@ -247,6 +282,11 @@ capture backend/interface/direction, CIDR lists, flow timeouts, model path and
 confidence threshold, alert dedup window, SQLite path, training parameters.
 CLI flags on `scripts/run_server.py` override the file.
 
+With `capture.auto_network: true` (the default), the device's current subnet is
+added to `trusted_cidrs` (and its IP to `monitored_hosts`) at launch and on
+network changes; the listed CIDRs are kept as a baseline. This is what makes the
+sensor work on any network without editing the file.
+
 ## Deployment
 
 * **Linux systemd** — see [`deploy/unithreat.service`](deploy/unithreat.service)
@@ -256,8 +296,9 @@ CLI flags on `scripts/run_server.py` override the file.
 ## Testing
 
 ```bash
-python -m pytest tests/ -q        # 50 tests: features, flow table, dataset,
-                                  # renderer, train+detect, alerts, API/WS
+python -m pytest tests/ -q        # 75 tests: features, flow table, dataset,
+                                   # renderer, train+detect, alerts, API/WS,
+                                   # auto-network, browser shutdown/port release
 ```
 
 ## Design notes & limitations

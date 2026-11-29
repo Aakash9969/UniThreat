@@ -62,6 +62,18 @@ def test_no_named_html_entities_in_js():
         )
 
 
+def test_start_page_script_is_versioned_and_wired():
+    html = (_STATIC / "control.html").read_text(encoding="utf-8")
+    js = (_STATIC / "control.js").read_text(encoding="utf-8")
+    assert 'src="/static/control.js?v=' in html
+    referenced = set(re.findall(r"\$\(\s*\"([A-Za-z0-9_-]+)\"\s*\)", js))
+    assert referenced
+    for dom_id in sorted(referenced):
+        assert f'id="{dom_id}"' in html, (
+            f"control.js references #{dom_id} but control.html has no such element"
+        )
+
+
 def test_every_dom_id_referenced_by_js_exists_in_html():
     """A null DOM lookup crashed the dashboard's render loop once (a status
     pill without the child span the JS expected). This keeps every element

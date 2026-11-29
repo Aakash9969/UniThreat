@@ -1,6 +1,7 @@
 """FastAPI application: REST + WebSocket API and the live dashboard."""
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import time
@@ -10,6 +11,7 @@ from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, StreamingResponse
+from pydantic import BaseModel
 
 from src.config import Config, load_config
 from src.server.state import AppState
@@ -17,7 +19,14 @@ from src.server.state import AppState
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
-def create_app(config: Optional[Config] = None) -> FastAPI:
+class StartRequest(BaseModel):
+    mode: str
+    pcap: Optional[str] = None
+    interface: Optional[str] = None
+    direction: Optional[str] = None
+
+
+def create_app(config: Optional[Config] = None, shutdown=None) -> FastAPI:
     config = config or load_config("config.yaml")
 
     @asynccontextmanager
@@ -42,6 +51,7 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.state = AppState(config)
+    app.state.shutdown = shutdown
 
     # ------------------------------------------------------------------ helpers
 
@@ -53,6 +63,10 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
     @app.get("/", include_in_schema=False)
     async def index():
         return FileResponse(_STATIC_DIR / "index.html")
+
+    @app.get("/control", include_in_schema=False)
+    async def control_page():
+        return FileResponse(_STATIC_DIR / "control.html")
 
     @app.get("/favicon.ico", include_in_schema=False)
     async def favicon():
@@ -197,6 +211,56 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
             },
         }
 
+    @app.get("/api/network")
+    async def api_network():
+        s = state()
+        c = s.config
+        return {
+            "auto": c.capture.auto_network,
+            "detected": (s.local_network.describe() if s.local_network else None),
+            "ip": s.local_network.ip if s.local_network else None,
+            "cidr": s.local_network.cidr if s.local_network else None,
+            "trusted_cidrs": list(c.capture.trusted_cidrs),
+            "monitored_hosts": list(c.capture.monitored_hosts),
+        }
+
+    @app.post("/api/network/refresh")
+    async def api_network_refresh():
+        report = state().refresh_network()
+        if report is None:
+            raise HTTPException(503, "no local IPv4 address detected")
+        return report
+
+    # ------------------------------------------------------------------ app control
+
+    @app.get("/api/app/status")
+    async def api_app_status():
+        return state().mode_status()
+
+    @app.post("/api/app/start")
+    async def api_app_start(request: StartRequest):
+        if request.mode not in ("replay", "live"):
+            raise HTTPException(400, "mode must be 'replay' or 'live'")
+        try:
+            return state().apply_mode(
+                request.mode, pcap=request.pcap,
+                interface=request.interface, direction=request.direction)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        except Exception as exc:
+            raise HTTPException(500, f"could not start capture: {exc}")
+
+    @app.post("/api/app/shutdown")
+    async def api_app_shutdown():
+        callback = app.state.shutdown
+        if callback is None:
+            raise HTTPException(
+                409, "Shut down from the browser is available when launched "
+                     "with the UniThreat shortcut; stop this server with Ctrl+C.")
+        state().hub.broadcast_shutdown()
+        callback()
+        return {"ok": True}
+
     # ------------------------------------------------------------------ WebSocket
 
     @app.websocket("/ws")
@@ -215,8 +279,14 @@ def create_app(config: Optional[Config] = None) -> FastAPI:
             await websocket.send_json(snapshot)
             while True:
                 event = await queue.get()
+                if event.get("type") == "server_shutdown":
+                    await websocket.send_json(event)
+                    await websocket.close()
+                    break
                 await websocket.send_json(event)
         except WebSocketDisconnect:
+            pass
+        except asyncio.CancelledError:
             pass
         except Exception:
             pass
