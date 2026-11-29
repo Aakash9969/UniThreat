@@ -20,7 +20,7 @@ from src import __version__
 
 REPO = "Aakash9969/UniThreat"
 ASSET_NAME = "UniThreat.exe"
-API_LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
+API_RELEASES = f"https://api.github.com/repos/{REPO}/releases?per_page=5"
 _HEADERS = {"User-Agent": "UniThreat-Updater", "Accept": "application/vnd.github+json"}
 
 
@@ -62,8 +62,13 @@ def _fetch_json(url: str, timeout: float) -> dict:
 def check_for_update(timeout: float = 5.0) -> Optional[UpdateInfo]:
     """Return the latest release when it is newer, otherwise None."""
     try:
-        release = _fetch_json(API_LATEST, timeout)
+        payload = _fetch_json(API_RELEASES, timeout)
     except Exception:
+        return None
+    releases = payload if isinstance(payload, list) else [payload]
+    release = next((r for r in releases
+                    if not r.get("draft") and not r.get("prerelease")), None)
+    if release is None:
         return None
     tag = str(release.get("tag_name") or "")
     version = tag.lstrip("v")

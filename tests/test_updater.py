@@ -35,6 +35,17 @@ def test_check_for_update_reads_latest_asset(monkeypatch):
     assert info.download_url.endswith("UniThreat.exe")
 
 
+def test_check_for_update_reads_release_list(monkeypatch):
+    payload = [{
+        "tag_name": "v9.9.9", "draft": False, "prerelease": False,
+        "assets": [{"name": "UniThreat.exe", "size": 1000,
+                    "browser_download_url": "https://example.invalid/u.exe"}],
+    }]
+    monkeypatch.setattr("src.updater._fetch_json", lambda url, timeout: payload)
+    info = check_for_update()
+    assert info is not None and info.version == "9.9.9"
+
+
 def test_check_for_update_ignores_older_or_missing_asset(monkeypatch):
     monkeypatch.setattr("src.updater._fetch_json", lambda url, timeout: {
         "tag_name": "v0.0.1", "assets": []})
