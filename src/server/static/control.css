@@ -60,6 +60,32 @@
   margin-bottom: 14px;
   font-size: 13px;
 }
+.update-banner {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+  padding: 11px 14px;
+  border: 1px solid rgba(34, 211, 238, .4);
+  border-radius: 9px;
+  background: rgba(34, 211, 238, .07);
+  color: #b8e6ef;
+  font-size: 13px;
+}
+.update-banner[hidden] { display: none; }
+.update-action {
+  margin-left: auto;
+  border: 1px solid rgba(34, 211, 238, .5);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--cyan);
+  font: 600 11.5px var(--mono);
+  padding: 6px 11px;
+  cursor: pointer;
+}
+.update-action:hover { background: rgba(34, 211, 238, .12); }
+.update-action.confirm { color: #06222a; background: var(--cyan); }
 
 .setup-card {
   background: var(--panel);

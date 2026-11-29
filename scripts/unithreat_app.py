@@ -67,6 +67,15 @@ def run_launcher() -> int:
     # The browser chooses the mode; never autostart a capture behind its back.
     config = replace(config, capture=replace(config.capture, autostart=False))
 
+    if getattr(sys, "frozen", False):
+        # A one-file exe extracts into a temp folder on every launch; keep the
+        # alert history somewhere persistent instead.
+        appdata = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / \
+            "UniThreat"
+        alerts_dir = appdata / "data" / "alerts"
+        alerts_dir.mkdir(parents=True, exist_ok=True)
+        config.alerts.persistence.path = str(alerts_dir / "alerts.db")
+
     host, port = config.server.host, config.server.port
     dashboard = f"http://127.0.0.1:{port}"
     if _port_busy(host, port):
@@ -86,6 +95,15 @@ def run_launcher() -> int:
             server.should_exit = True
 
     app = create_app(config, shutdown=request_shutdown)
+
+    def check_updates() -> None:
+        from src.updater import check_for_update
+        info = check_for_update()
+        app.state.update_info = info.as_dict() if info else None
+
+    threading.Thread(target=check_updates, name="ut-update-check",
+                     daemon=True).start()
+
     server = uvicorn.Server(uvicorn.Config(
         app, host=host, port=port, log_level="warning", access_log=False,
         timeout_graceful_shutdown=3,

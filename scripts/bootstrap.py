@@ -20,6 +20,13 @@ if str(PROJECT_ROOT) not in sys.path:
 
 
 def anchor_project_root() -> Path:
-    """Chdir to the project root so relative paths resolve predictably."""
-    os.chdir(PROJECT_ROOT)
-    return PROJECT_ROOT
+    """Chdir to the project root so relative paths resolve predictably.
+
+    In a PyInstaller one-file exe the entry script lives at the root of the
+    extraction folder, so ``PROJECT_ROOT`` (its parent) would be wrong. Use
+    ``sys._MEIPASS`` in that case; config, model and demo pcap are bundled
+    relative to it.
+    """
+    root = Path(getattr(sys, "_MEIPASS", PROJECT_ROOT))
+    os.chdir(root)
+    return root

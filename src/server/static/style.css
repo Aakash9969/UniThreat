@@ -52,6 +52,9 @@ body {
 .pill.ok { color: var(--text); }
 .pill.bad .dot { background: var(--red); box-shadow: 0 0 6px var(--red); }
 .pill.bad { color: var(--red); }
+a.pill { text-decoration: none; }
+.pill-update { color: var(--cyan); border-color: rgba(34, 211, 238, .5); }
+.pill-update[hidden] { display: none; }
 
 .controls { display: flex; gap: 8px; }
 .btn {

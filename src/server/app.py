@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
+import os
+import sys
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -13,8 +15,13 @@ from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnec
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
+from src import __version__
 from src.config import Config, load_config
 from src.server.state import AppState
+from src.updater import (
+    UpdateInfo, check_for_update, download_update, is_frozen,
+    launch_replacement, prepare_replacement,
+)
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -52,6 +59,7 @@ def create_app(config: Optional[Config] = None, shutdown=None) -> FastAPI:
     )
     app.state.state = AppState(config)
     app.state.shutdown = shutdown
+    app.state.update_info = None
 
     # ------------------------------------------------------------------ helpers
 
@@ -260,6 +268,46 @@ def create_app(config: Optional[Config] = None, shutdown=None) -> FastAPI:
         state().hub.broadcast_shutdown()
         callback()
         return {"ok": True}
+
+    @app.get("/api/app/update")
+    async def api_app_update():
+        return {
+            "current": __version__,
+            "frozen": is_frozen(),
+            "update": app.state.update_info,
+        }
+
+    @app.post("/api/app/update/check")
+    async def api_app_update_check():
+        info = check_for_update()
+        app.state.update_info = info.as_dict() if info else None
+        return {
+            "current": __version__,
+            "frozen": is_frozen(),
+            "update": app.state.update_info,
+        }
+
+    @app.post("/api/app/update/install")
+    async def api_app_update_install():
+        if not is_frozen():
+            raise HTTPException(
+                409, "Self-updates are available in the Windows app only.")
+        info = check_for_update()
+        if info is None and app.state.update_info:
+            info = UpdateInfo(**app.state.update_info)
+        if info is None:
+            raise HTTPException(404, "No newer release is available.")
+        try:
+            new_exe = download_update(info)
+            script = prepare_replacement(new_exe, Path(sys.executable),
+                                         os.getpid())
+            launch_replacement(script)
+        except Exception as exc:
+            raise HTTPException(500, f"update failed: {exc}")
+        if app.state.shutdown is not None:
+            state().hub.broadcast_shutdown()
+            app.state.shutdown()
+        return {"ok": True, "version": info.version, "restarting": True}
 
     # ------------------------------------------------------------------ WebSocket
 

@@ -534,7 +534,14 @@
   window.addEventListener("resize", () => {
     renderTrafficChart(); renderDonut();
   });
+  async function checkUpdate() {
+    try {
+      const data = await api("/api/app/update");
+      if (data.frozen && data.update) $("pill-update").hidden = false;
+    } catch (e) { /* offline */ }
+  }
   hydrate();
+  checkUpdate();
   connectWS();
   setInterval(pollStats, 1500);
 })();

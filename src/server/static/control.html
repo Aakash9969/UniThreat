@@ -6,7 +6,7 @@
 <title>UniThreat — Start detection</title>
 <link rel="icon" href="/favicon.ico" type="image/svg+xml">
 <link rel="stylesheet" href="/static/style.css?v=2">
-<link rel="stylesheet" href="/static/control.css?v=2">
+<link rel="stylesheet" href="/static/control.css?v=3">
 </head>
 <body>
 <div class="console">
@@ -44,6 +44,11 @@
     </div>
 
     <div class="error-banner" id="error-banner" role="alert" hidden></div>
+
+    <div class="update-banner" id="update-banner" role="status" hidden>
+      <span id="update-text">An update is available.</span>
+      <button class="update-action" id="update-now" type="button">Update now</button>
+    </div>
 
     <section class="setup-card" aria-labelledby="mode-heading">
       <h3 id="mode-heading">Capture mode</h3>
@@ -127,7 +132,7 @@
       </div>
     </section>
 
-    <p class="footnote">Local sensor console · nothing is sent off this machine</p>
+    <p class="footnote">UniThreat <span id="app-version">v0.2.0</span> · local sensor console · nothing is sent off this machine</p>
   </main>
 
   <main class="stopped-view" id="stopped-view" hidden>
@@ -137,10 +142,10 @@
       <path d="M16 24l5.5 5.5L33 18" fill="none" stroke="currentColor"
             stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
     </svg>
-    <h2>UniThreat is stopped</h2>
-    <p>The server is shut down and port 8000 is free. You can close this tab.</p>
+    <h2 id="stopped-title">UniThreat is stopped</h2>
+    <p id="stopped-body">The server is shut down and port 8000 is free. You can close this tab.</p>
   </main>
 </div>
-<script src="/static/control.js?v=2"></script>
+<script src="/static/control.js?v=3"></script>
 </body>
 </html>

@@ -5,6 +5,11 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 
+# Build artifacts
+/build/
+/dist/
+*.spec
+
 # Environments
 .venv/
 venv/

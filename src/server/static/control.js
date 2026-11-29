@@ -45,6 +45,19 @@
     $("network-value").textContent = status.network || "not detected";
   }
 
+  function applyUpdate(data) {
+    if (!data) return;
+    $("app-version").textContent = "v" + data.current;
+    const info = data.update;
+    if (!data.frozen || !info) {
+      $("update-banner").hidden = true;
+      return;
+    }
+    $("update-text").textContent = "UniThreat v" + info.version +
+      " is available (" + info.size_mb + " MB).";
+    $("update-banner").hidden = false;
+  }
+
   function updateRunning(status) {
     running = Boolean(status.running);
     const pill = $("sensor-status");
@@ -74,6 +87,8 @@
     } catch (e) {
       showError("Could not read sensor status: " + e.message);
     }
+    try { applyUpdate(await api("/api/app/update")); }
+    catch (e) { /* update check is best-effort */ }
   }
 
   modeInputs.forEach((input) => {
@@ -131,6 +146,39 @@
       starting = false;
       button.disabled = false;
     }
+  });
+
+  let updateConfirm = false;
+  $("update-now").addEventListener("click", async () => {
+    const btn = $("update-now");
+    if (!updateConfirm) {
+      updateConfirm = true;
+      btn.textContent = "Click again to install";
+      btn.classList.add("confirm");
+      window.setTimeout(() => {
+        updateConfirm = false;
+        btn.textContent = "Update now";
+        btn.classList.remove("confirm");
+      }, 5000);
+      return;
+    }
+    updateConfirm = false;
+    btn.disabled = true;
+    btn.textContent = "Downloading…";
+    clearError();
+    try {
+      await api("/api/app/update/install", { method: "POST" });
+    } catch (e) {
+      showError("Update failed: " + e.message);
+      btn.disabled = false;
+      btn.textContent = "Update now";
+      return;
+    }
+    $("start-view").hidden = true;
+    $("stopped-title").textContent = "Updating UniThreat";
+    $("stopped-body").textContent =
+      "The new version will open automatically. You can close this tab.";
+    $("stopped-view").hidden = false;
   });
 
   $("shutdown-app").addEventListener("click", async () => {
