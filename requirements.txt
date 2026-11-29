@@ -8,6 +8,7 @@ pandas>=2.2
 numpy>=2.1
 joblib>=1.4
 PyYAML>=6.0.2
+certifi>=2024.2      # CA certificates for the in-app updater
 
 # Dataset / model extras
 pyarrow>=18.0          # parquet dataset support (fallback: CSV source works without it)

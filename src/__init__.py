@@ -8,4 +8,4 @@ model (Random Forest / XGBoost), surfacing live verdicts and alerts through a
 FastAPI dashboard.
 """
 
-__version__ = "0.2.1"
+__version__ = "0.2.2"

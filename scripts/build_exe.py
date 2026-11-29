@@ -14,7 +14,7 @@ HIDDEN = [
     "uvicorn.protocols.websockets.websockets_impl",
     "xgboost", "xgboost.sklearn",
     "sklearn.ensemble", "sklearn.tree", "sklearn.impute",
-    "scapy.all", "scapy.layers.inet", "scapy.utils",
+    "scapy.all", "scapy.layers.inet", "scapy.utils", "certifi",
 ]
 
 
@@ -40,7 +40,8 @@ def main() -> int:
     for module in HIDDEN:
         cmd += ["--hidden-import", module]
     # joblib loads the XGBClassifier dynamically; its DLL must be bundled too
-    cmd += ["--collect-binaries", "xgboost", "--collect-data", "xgboost"]
+    cmd += ["--collect-binaries", "xgboost", "--collect-data", "xgboost",
+            "--collect-data", "certifi"]
     cmd.append(str(ROOT / "scripts" / "unithreat_app.py"))
 
     result = subprocess.run(cmd, cwd=ROOT)

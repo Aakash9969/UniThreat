@@ -15,6 +15,8 @@ from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnec
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 
+import src.updater as updater
+
 from src import __version__
 from src.config import Config, load_config
 from src.server.state import AppState
@@ -275,6 +277,7 @@ def create_app(config: Optional[Config] = None, shutdown=None) -> FastAPI:
             "current": __version__,
             "frozen": is_frozen(),
             "update": app.state.update_info,
+            "error": updater.LAST_ERROR,
         }
 
     @app.post("/api/app/update/check")
@@ -285,6 +288,7 @@ def create_app(config: Optional[Config] = None, shutdown=None) -> FastAPI:
             "current": __version__,
             "frozen": is_frozen(),
             "update": app.state.update_info,
+            "error": updater.LAST_ERROR,
         }
 
     @app.post("/api/app/update/install")

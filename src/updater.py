@@ -22,6 +22,17 @@ REPO = "Aakash9969/UniThreat"
 ASSET_NAME = "UniThreat.exe"
 API_RELEASES = f"https://api.github.com/repos/{REPO}/releases?per_page=5"
 _HEADERS = {"User-Agent": "UniThreat-Updater", "Accept": "application/vnd.github+json"}
+LAST_ERROR: Optional[str] = None
+
+
+def _ssl_context():
+    """Frozen Python has no reliable system CA store; use bundled certifi."""
+    try:
+        import ssl
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return None
 
 
 @dataclass(frozen=True)
@@ -54,16 +65,22 @@ def is_newer(remote: str, current: str = __version__) -> bool:
 
 
 def _fetch_json(url: str, timeout: float) -> dict:
+    global LAST_ERROR
     request = urllib.request.Request(url, headers=_HEADERS)
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    context = _ssl_context()
+    kwargs = {"context": context} if context is not None else {}
+    with urllib.request.urlopen(request, timeout=timeout, **kwargs) as response:
         return json.load(response)
 
 
 def check_for_update(timeout: float = 5.0) -> Optional[UpdateInfo]:
     """Return the latest release when it is newer, otherwise None."""
+    global LAST_ERROR
     try:
         payload = _fetch_json(API_RELEASES, timeout)
-    except Exception:
+        LAST_ERROR = None
+    except Exception as exc:
+        LAST_ERROR = str(exc)
         return None
     releases = payload if isinstance(payload, list) else [payload]
     release = next((r for r in releases
@@ -97,7 +114,9 @@ def download_update(info: UpdateInfo, timeout: float = 120.0) -> Path:
         "Accept": "application/octet-stream",
     })
     target = Path(tempfile.gettempdir()) / "UniThreat-new.exe"
-    with urllib.request.urlopen(request, timeout=timeout) as response, \
+    context = _ssl_context()
+    kwargs = {"context": context} if context is not None else {}
+    with urllib.request.urlopen(request, timeout=timeout, **kwargs) as response, \
             open(target, "wb") as out:
         while True:
             chunk = response.read(1024 * 1024)
