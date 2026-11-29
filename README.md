@@ -120,9 +120,12 @@ src/
   network.py                 current subnet detection (roaming/auto-config)
 scripts/                     download_data, train, run_server, replay_pcap,
                              render_flows (demo), simulate_traffic,
-                             unithreat_app (headless launcher), install_shortcut.ps1
+                             unithreat_app (headless launcher), install_shortcut.ps1,
+                             build_exe (PyInstaller)
+src/updater.py               GitHub release check and self-update
+.github/workflows/release.yml builds and publishes the exe on a version tag
 UniThreat.vbs                double-click launcher (no console window)
-tests/                       75 unit + integration tests (no NIC required)
+tests/                       81 unit + integration tests (no NIC required)
 models/                      trained artifacts (latest_model.joblib, metrics, report)
 data/                        datasets, alert DB, demo pcaps
 ```
@@ -152,6 +155,23 @@ One click, then everything happens in the browser:
 
 Start it from a terminal (or for automation) with
 `python scripts/unithreat_app.py`. Auto-start on login is deliberately **off**.
+
+## Download & updates
+
+Download **`UniThreat.exe`** from the
+[latest release](https://github.com/Aakash9969/UniThreat/releases/latest) and
+double-click it — no Python installation is needed. The browser start page opens
+automatically. Alert history is kept in `%LOCALAPPDATA%\UniThreat`, so it
+survives restarts and updates.
+
+When a newer release is published, the start page shows an **update available**
+banner. Click **Update now** twice to confirm: the app downloads the new exe,
+closes itself, replaces the file and reopens automatically.
+
+To publish an update (maintainer): bump `__version__` in `src/__init__.py`,
+commit and push, then push a version tag, e.g.
+`git tag v0.2.3 && git push origin v0.2.3`. GitHub Actions builds
+`dist/UniThreat.exe` and attaches it to the new release automatically.
 
 ## Quickstart
 
@@ -296,9 +316,9 @@ sensor work on any network without editing the file.
 ## Testing
 
 ```bash
-python -m pytest tests/ -q        # 75 tests: features, flow table, dataset,
+python -m pytest tests/ -q        # 81 tests: features, flow table, dataset,
                                    # renderer, train+detect, alerts, API/WS,
-                                   # auto-network, browser shutdown/port release
+                                   # auto-network, shutdown, updater, packaging
 ```
 
 ## Design notes & limitations
