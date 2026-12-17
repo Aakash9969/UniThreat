@@ -86,3 +86,11 @@ def test_every_dom_id_referenced_by_js_exists_in_html():
         assert f'id="{dom_id}"' in html, (
             f"app.js references #{dom_id} but index.html has no such element"
         )
+
+
+def test_browser_api_calls_carry_the_per_launch_token():
+    app_js = (_STATIC / "app.js").read_text(encoding="utf-8")
+    control_js = (_STATIC / "control.js").read_text(encoding="utf-8")
+    assert "X-UniThreat-Token" in app_js
+    assert "X-UniThreat-Token" in control_js
+    assert "downloadAlertCsv" in app_js

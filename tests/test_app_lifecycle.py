@@ -14,7 +14,11 @@ from scapy.all import IP, TCP, wrpcap
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from unithreat_app import _port_busy  # noqa: E402
+from unithreat_app import (  # noqa: E402
+    _browser_enabled,
+    _ensure_console_streams,
+    _port_busy,
+)
 
 from src.config import AlertPersistenceConfig, Config, ReplayConfig  # noqa: E402
 from src.server.app import create_app  # noqa: E402
@@ -52,11 +56,29 @@ def test_port_probe():
     assert _port_busy("127.0.0.1", port) is False
 
 
+def test_windowed_build_gets_safe_console_streams(monkeypatch):
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    _ensure_console_streams()
+    assert sys.stdout is not None
+    assert sys.stderr is not None
+
+
+def test_browser_can_be_suppressed_for_automated_launches(monkeypatch):
+    monkeypatch.delenv("UNITTHREAT_NO_BROWSER", raising=False)
+    assert _browser_enabled() is True
+    monkeypatch.setenv("UNITTHREAT_NO_BROWSER", "1")
+    assert _browser_enabled() is False
+
+
 def test_start_endpoint_switches_mode(tmp_path):
     pcap = make_pcap(tmp_path)
     cfg = quiet_config(tmp_path)
     cfg.capture.replay = ReplayConfig(pcap_path=pcap, speed=0.0, loop=True)
     with TestClient(create_app(cfg)) as client:
+        app_status = client.get("/api/app/status").json()
+        assert app_status["app"] == "unithreat"
+        assert app_status["port"] == cfg.server.port
         r = client.post("/api/app/start", json={"mode": "replay", "pcap": pcap})
         assert r.status_code == 200, r.text
         body = r.json()

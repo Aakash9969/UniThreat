@@ -3,9 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>UniThreat — Unidirectional Traffic IDS</title>
+<meta name="unithreat-token" content="__UNITTHREAT_TOKEN__">
+<title>UniThreat | Unidirectional Traffic IDS</title>
 <link rel="icon" href="/favicon.ico" type="image/svg+xml">
-<link rel="stylesheet" href="/static/style.css?v=2">
+<link rel="stylesheet" href="/static/style.css?v=3">
 </head>
 <body>
 <div id="app">
@@ -29,10 +30,10 @@
       <span class="pill" id="pill-capture" title="Capture state">
         <span class="dot"></span><span id="capture-state">INIT</span>
       </span>
-      <span class="pill" id="pill-model" title="Model state">MODEL: —</span>
-      <span class="pill" id="pill-network" title="Auto-detected local network">NET: —</span>
+      <span class="pill" id="pill-model" title="Model state">MODEL: …</span>
+      <span class="pill" id="pill-network" title="Auto-detected local network">NET: …</span>
       <a class="pill pill-update" id="pill-update" href="/control" title="A newer version is available" hidden>UPDATE AVAILABLE</a>
-      <span class="pill" id="pill-ws" title="WebSocket">WS: —</span>
+      <span class="pill" id="pill-ws" title="WebSocket">WS: …</span>
     </div>
 
     <div class="controls">
@@ -56,7 +57,7 @@
       <div class="card-sub" id="stat-threat-rate">0% of flows</div></div>
     <div class="card"><div class="card-label">Alerts (session)</div>
       <div class="card-value" id="stat-alerts">0</div>
-      <div class="card-sub" id="stat-alerts-sev">—</div></div>
+      <div class="card-sub" id="stat-alerts-sev">…</div></div>
     <div class="card"><div class="card-label">Throughput</div>
       <div class="card-value" id="stat-bps">0</div>
       <div class="card-sub" id="stat-bytes-total">0 bytes seen</div></div>
@@ -95,7 +96,7 @@
         <div class="head-actions">
           <button id="btn-scope" class="mini-link btn-as-link"
                   title="Switch between alerts raised during this session and the full saved history">show history</button>
-          <a class="mini-link" href="/api/alerts/export.csv" download>export CSV</a>
+          <a class="mini-link" id="export-csv" href="/api/alerts/export.csv" download>export CSV</a>
         </div>
       </div>
       <div class="alert-feed" id="alert-feed">
@@ -124,9 +125,9 @@
   </section>
 
   <footer class="foot">
-    <span id="foot-model">model: —</span> ·
-    <span id="foot-source">source: —</span> ·
-    <span id="foot-dir">direction: —</span>
+    <span id="foot-model">model: …</span> ·
+    <span id="foot-source">source: …</span> ·
+    <span id="foot-dir">direction: …</span>
   </footer>
 </div>
 
@@ -134,9 +135,9 @@
 <div id="shutdown-overlay" class="shutdown-overlay" hidden>
   <div class="shutdown-card">
     <h2>UniThreat is stopped</h2>
-    <p>The server is shut down and port 8000 is free. You can close this tab.</p>
+    <p>The local server is shut down. You can close this tab.</p>
   </div>
 </div>
-<script src="/static/app.js?v=10"></script>
+<script src="/static/app.js?v=14"></script>
 </body>
 </html>

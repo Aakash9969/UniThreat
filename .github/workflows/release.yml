@@ -12,22 +12,121 @@ jobs:
   release:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
-      - name: Install dependencies
+      - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
-      - name: Build UniThreat.exe
-        run: python scripts/build_exe.py
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          $url = "https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe"
+          $installer = Join-Path $env:RUNNER_TEMP "innosetup.exe"
+          Invoke-WebRequest -Uri $url -OutFile $installer
+          Start-Process -FilePath $installer -Wait -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER"
+          $roots = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6",
+            "${env:ProgramFiles}\Inno Setup 6",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6"
+          )
+          $iscc = Get-ChildItem -Path $roots -Filter "ISCC.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $iscc) { throw "ISCC.exe was not found after installing Inno Setup" }
+          "ISCC_PATH=$iscc" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
-      - name: Publish release asset
-        uses: softprops/action-gh-release@v2
+      - name: Verify tag matches application version
+        shell: pwsh
+        run: |
+          $tagVersion = $env:GITHUB_REF_NAME.TrimStart("v")
+          $appVersion = python -c "from src import __version__; print(__version__)"
+          if ($tagVersion -ne $appVersion) {
+            throw "Tag $env:GITHUB_REF_NAME does not match application version $appVersion"
+          }
+
+      - name: Run tests
+        run: python -m pytest tests/ -q
+
+      - name: Build installer and portable executable
+        run: python scripts/build_windows.py --all
+
+      - name: Smoke-test portable executable with port 8000 occupied
+        run: python scripts/smoke_windows_app.py dist/UniThreat.exe --conflict-port 8000
+
+      - name: Smoke-test portable self-update transaction
+        run: python scripts/smoke_windows_update.py dist/UniThreat.exe --mode portable
+
+      - name: Smoke-test installed application build
+        run: python scripts/smoke_windows_app.py build/app/UniThreat/UniThreat.exe --conflict-port 8000
+
+      - name: Smoke-test installer, in-place upgrade, and uninstaller
+        shell: pwsh
+        run: |
+          $testRoot = Join-Path $env:RUNNER_TEMP "unithreat-installer-test"
+          $installDir = Join-Path $testRoot "app"
+          $installedExe = Join-Path $installDir "UniThreat.exe"
+          $uninstaller = $null
+          Remove-Item -LiteralPath $testRoot -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path $testRoot | Out-Null
+          $setup = Get-ChildItem "dist/UniThreat-Setup-v*.exe" | Select-Object -First 1
+          try {
+            $install = Start-Process -FilePath $setup.FullName -Wait -PassThru -ArgumentList @(
+              "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-",
+              "/DIR=`"$installDir`"", "/MERGETASKS=!desktopicon"
+            )
+            if ($install.ExitCode -ne 0) { throw "Installer exited with $($install.ExitCode)" }
+            if (-not (Test-Path -LiteralPath $installedExe)) { throw "Installed executable is missing" }
+            $uninstaller = Get-ChildItem -LiteralPath $installDir -Filter "unins*.exe" | Select-Object -First 1
+            if (-not $uninstaller) { throw "Uninstaller is missing" }
+
+            $programs = [Environment]::GetFolderPath("Programs")
+            $startShortcut = Join-Path $programs "UniThreat\UniThreat.lnk"
+            if (-not (Test-Path -LiteralPath $startShortcut)) { throw "Start-menu shortcut is missing" }
+            $desktopShortcut = Join-Path ([Environment]::GetFolderPath("Desktop")) "UniThreat.lnk"
+            if (Test-Path -LiteralPath $desktopShortcut) { throw "Optional desktop shortcut was created unexpectedly" }
+
+            python scripts/smoke_windows_app.py $installedExe --conflict-port 8000
+            if ($LASTEXITCODE -ne 0) { throw "Installed application smoke test failed" }
+
+            python scripts/smoke_windows_update.py $installedExe --mode installed --setup $setup.FullName
+            if ($LASTEXITCODE -ne 0) { throw "Installed self-update smoke test failed" }
+
+            $upgrade = Start-Process -FilePath $setup.FullName -Wait -PassThru -ArgumentList @(
+              "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-",
+              "/DIR=`"$installDir`"", "/MERGETASKS=!desktopicon"
+            )
+            if ($upgrade.ExitCode -ne 0) { throw "In-place upgrade exited with $($upgrade.ExitCode)" }
+            if (-not (Test-Path -LiteralPath $installedExe)) { throw "Upgrade removed the installed executable" }
+            python scripts/smoke_windows_app.py $installedExe --conflict-port 8000
+            if ($LASTEXITCODE -ne 0) { throw "Upgraded application smoke test failed" }
+          } finally {
+            if ($uninstaller -and (Test-Path -LiteralPath $uninstaller.FullName)) {
+              $uninstall = Start-Process -FilePath $uninstaller.FullName -Wait -PassThru -ArgumentList @(
+                "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
+              )
+              if ($uninstall.ExitCode -ne 0) { throw "Uninstaller exited with $($uninstall.ExitCode)" }
+            }
+          }
+
+          if (Test-Path -LiteralPath $installedExe) { throw "Uninstaller left the executable behind" }
+          if (Test-Path -LiteralPath (Join-Path $installDir "_internal")) { throw "Uninstaller left application files behind" }
+          if (Test-Path -LiteralPath $startShortcut) { throw "Uninstaller left the Start-menu shortcut behind" }
+          $registryEntry = Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
+            Where-Object { $_.DisplayName -eq "UniThreat" } |
+            Select-Object -First 1
+          if ($registryEntry) { throw "Uninstaller left its registry entry behind" }
+          Remove-Item -LiteralPath $testRoot -Recurse -Force -ErrorAction SilentlyContinue
+
+      - name: Publish release assets
+        uses: softprops/action-gh-release@v3
         with:
-          files: dist/UniThreat.exe
+          files: |
+            dist/UniThreat-Setup-v*.exe
+            dist/UniThreat.exe
+            dist/SHA256SUMS.txt
+          fail_on_unmatched_files: true
           generate_release_notes: true

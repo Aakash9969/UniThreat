@@ -118,60 +118,88 @@ src/
   alerts/                    dedup manager + SQLite store
   server/                    FastAPI app, event hub, dashboard + start page (static/)
   network.py                 current subnet detection (roaming/auto-config)
+  app_runtime.py             safe port selection + single-instance launcher state
 scripts/                     download_data, train, run_server, replay_pcap,
                              render_flows (demo), simulate_traffic,
                              unithreat_app (headless launcher), install_shortcut.ps1,
-                             build_exe (PyInstaller)
+                             build_windows (installer + portable builds)
+packaging/                   Windows installer script and application icon
 src/updater.py               GitHub release check and self-update
-.github/workflows/release.yml builds and publishes the exe on a version tag
-UniThreat.vbs                double-click launcher (no console window)
-tests/                       81 unit + integration tests (no NIC required)
+.github/workflows/release.yml builds, tests and publishes the installer on a version tag
+UniThreat.vbs                source-checkout double-click launcher (no console window)
+tests/                       unit + integration tests (no NIC required)
 models/                      trained artifacts (latest_model.joblib, metrics, report)
 data/                        datasets, alert DB, demo pcaps
 ```
 
-## App mode (Windows)
+## Install the Windows app
 
 ![UniThreat start page — choose demo or live capture](docs/app-start.png)
 
 ![UniThreat dashboard — live detections and browser controls](docs/app-dashboard.png)
 
-One click, then everything happens in the browser:
+Download **`UniThreat-Setup-v<version>.exe`** (currently `v0.3.0`) from the
+[latest release](https://github.com/Aakash9969/UniThreat/releases/latest). The
+installer gives the application a normal Windows presence:
 
-* Double-click **`UniThreat`** on the desktop (or `UniThreat.vbs`). Create the
-  shortcut once with
-  `powershell -ExecutionPolicy Bypass -File scripts\install_shortcut.ps1`.
-  There is no desktop window: the launcher starts the sensor quietly and opens
-  `http://127.0.0.1:8000/control` in your browser.
-* The start page lets you pick **Demo replay** or **Live capture**, set the pcap
-  path or network interface/direction, and press **Start detection**. It then
-  takes you to the live dashboard.
-* The dashboard has a **Setup** link to switch modes and a **Shut down** button
-  (two clicks to confirm). Shutting down from the browser stops the server in
-  the launcher process and **frees port 8000** — no terminal command, ever.
-* The device's current IPv4 subnet is detected at launch and on network changes
-  (campus → cafe) and applied to the direction filter automatically. Disable
-  with `capture.auto_network: false` in `config.yaml`.
+* A guided Setup wizard with a per-user installation (no administrator rights
+  required).
+* A **UniThreat** Start-menu shortcut and an optional desktop shortcut.
+* A proper **Uninstall UniThreat** entry under Windows Installed Apps.
+* A dedicated application icon and Windows version metadata.
+* An optional **Launch UniThreat** action at the end of Setup.
+* No Python installation and no command-line steps for end users.
 
-Start it from a terminal (or for automation) with
-`python scripts/unithreat_app.py`. Auto-start on login is deliberately **off**.
+**Demo replay needs no extra driver. Live capture requires
+[Npcap](https://npcap.com/) on Windows** (enable the loopback adapter and
+WinPcap API compatibility options when prompted). The installer does not bundle
+a packet driver; install Npcap separately before selecting Live capture.
 
-## Download & updates
+After installation, open **UniThreat** from the Start menu. The launcher starts
+the sensor and opens the control page in your browser. The page lets you choose
+**Demo replay** or **Live capture**, select the PCAP/interface/direction, and
+start detection. The dashboard includes **Setup** and **Shut down**; shutting
+down releases the local port without terminal commands.
 
-Download **`UniThreat.exe`** from the
-[latest release](https://github.com/Aakash9969/UniThreat/releases/latest) and
-double-click it — no Python installation is needed. The browser start page opens
-automatically. Alert history is kept in `%LOCALAPPDATA%\UniThreat`, so it
-survives restarts and updates.
+The launcher prefers port 8000, but if another application already owns it, it
+automatically selects a free port from 8765–8804 (or an OS-assigned port). It
+waits for the local API to answer before opening the browser, so the page can no
+longer open before the server is ready. Starting UniThreat again reopens the
+existing instance instead of launching a broken second copy. The packaged app
+also protects its local control API with a per-launch token and rejects foreign
+origins and invalid Host headers.
+
+Alert history and rotating diagnostic logs are stored in
+`%LOCALAPPDATA%\UniThreat`. The current device subnet is detected at launch and
+refreshed while the app is running, then applied to the direction filter
+automatically. Uninstalling the application removes its program files and
+shortcuts but intentionally retains this alert history and diagnostic log for
+your records; delete `%LOCALAPPDATA%\UniThreat` manually to remove it.
+
+> **Windows SmartScreen:** the project does not yet have a paid Windows code
+> signing certificate, so a first-run SmartScreen warning may appear. Download
+> only from the official GitHub release, verify `SHA256SUMS.txt`, then choose
+> **More info → Run anyway**. A future release can add signing without changing
+> the installer workflow.
+
+A portable `UniThreat.exe` is also attached for advanced users. The installer is
+the recommended download.
 
 When a newer release is published, the start page shows an **update available**
-banner. Click **Update now** twice to confirm: the app downloads the new exe,
-closes itself, replaces the file and reopens automatically.
+banner. Downloads are verified against the release's SHA-256 digest before they
+can run. Installed applications back up the current installation, download and
+run the new Setup installer, and verify the installed version before reopening.
+If Setup fails, the updater attempts to restore the backed-up installation and
+keeps a recovery copy if rollback cannot finish. Portable builds retain the
+previous EXE until the verified replacement is in place. A failed update is
+reported clearly on the next launch. Close UniThreat before manually running a
+new Setup installer.
 
 To publish an update (maintainer): bump `__version__` in `src/__init__.py`,
-commit and push, then push a version tag, e.g.
-`git tag v0.2.3 && git push origin v0.2.3`. GitHub Actions builds
-`dist/UniThreat.exe` and attaches it to the new release automatically.
+update the current installer filename shown above, commit and push, then push a
+version tag, e.g. `git tag v0.3.1 && git push origin v0.3.1`. GitHub Actions
+tests, builds, and publishes the installer, portable executable, and checksum
+manifest automatically.
 
 ## Quickstart
 
@@ -316,7 +344,7 @@ sensor work on any network without editing the file.
 ## Testing
 
 ```bash
-python -m pytest tests/ -q        # 81 tests: features, flow table, dataset,
+python -m pytest tests/ -q        # 113 tests: features, flow table, dataset,
                                    # renderer, train+detect, alerts, API/WS,
                                    # auto-network, shutdown, updater, packaging
 ```

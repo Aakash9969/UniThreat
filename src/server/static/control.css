@@ -139,7 +139,7 @@
 }
 .mode-icon svg { width: 19px; height: 19px; }
 .mode-option.is-selected .mode-icon { color: var(--cyan); border-color: rgba(34, 211, 238, .4); }
-.mode-copy { display: flex; flex-direction: column; gap: 3px; }
+.mode-copy { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 3px; }
 .mode-copy strong { font-size: 14px; font-weight: 600; }
 .mode-copy span { color: #94a6b8; font-size: 12.5px; }
 .mode-tag {
@@ -198,10 +198,12 @@
   font: 12px var(--mono);
   color: #9aabbb;
 }
-.network-strip strong { color: var(--text); font-weight: 600; }
-.net-dot { width: 7px; height: 7px; border-radius: 50%; background: #34d399; }
-.net-badge { color: var(--cyan); border: 1px solid rgba(34, 211, 238, .3); border-radius: 999px; padding: 3px 8px; font-size: 10.5px; }
+.network-strip > span:not(.net-dot):not(.net-badge) { min-width: 0; }
+.network-strip strong { color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
+.net-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: #34d399; }
+.net-badge { flex: none; color: var(--cyan); border: 1px solid rgba(34, 211, 238, .3); border-radius: 999px; padding: 3px 8px; font-size: 10.5px; }
 .mini-action {
+  flex: none;
   margin-left: auto;
   background: none;
   border: 0;

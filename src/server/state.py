@@ -8,7 +8,9 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Optional
 
+from src import __version__
 from src.alerts.manager import AlertManager
+from src.app_runtime import local_base_url
 from src.alerts.store import SqliteAlertStore
 from src.capture.direction import DirectionFilter
 from src.capture.pipeline import CapturePipeline
@@ -148,6 +150,10 @@ class AppState:
         cap = self.config.capture
         pipeline = self.pipeline
         return {
+            "app": "unithreat",
+            "port": self.config.server.port,
+            "url": local_base_url(
+                self.config.server.host, self.config.server.port),
             "mode": cap.backend,
             "running": bool(pipeline and pipeline.is_running),
             "interface": cap.interface,
@@ -278,7 +284,7 @@ class AppState:
         running = bool(pipeline and pipeline.is_running)
         return {
             "app": "unithreat",
-            "version": "0.1.0",
+            "version": __version__,
             "uptime_s": round(time.time() - self.started_at, 1),
             "capture": {
                 "running": running,

@@ -5,6 +5,8 @@
 (function () {
   // ------------------------------------------------------------------ helpers
   const $ = (id) => document.getElementById(id);
+  const tokenMeta = document.querySelector('meta[name="unithreat-token"]');
+  const accessToken = tokenMeta ? tokenMeta.content : "";
   // HTML-escape: builds numeric entities from char codes (immune to
   // entity-mangling in any tooling that touches this file)
   const esc = (s) => String(s).replace(/[&<>"']/g,
@@ -56,7 +58,10 @@
 
   // ------------------------------------------------------------------ REST
   async function api(path, opts) {
-    const res = await fetch(path, opts);
+    const options = Object.assign({}, opts || {});
+    options.headers = Object.assign({}, options.headers || {});
+    if (accessToken) options.headers["X-UniThreat-Token"] = accessToken;
+    const res = await fetch(path, options);
     if (!res.ok) throw new Error(path + " -> " + res.status);
     return res.json();
   }
@@ -108,7 +113,8 @@
   let ws = null, wsRetryMs = 1000, shuttingDown = false;
   function connectWS() {
     const proto = location.protocol === "https:" ? "wss" : "ws";
-    ws = new WebSocket(`${proto}://${location.host}/ws`);
+    const query = accessToken ? "?token=" + encodeURIComponent(accessToken) : "";
+    ws = new WebSocket(`${proto}://${location.host}/ws${query}`);
     ws.onopen = () => { wsRetryMs = 1000; setPill("pill-ws", "WS: live", "ok"); };
     ws.onclose = () => {
       if (shuttingDown) return;
@@ -530,6 +536,28 @@
     setTimeout(() => el.remove(), 9600);
   }
 
+  async function downloadAlertCsv(event) {
+    event.preventDefault();
+    const link = event.currentTarget;
+    try {
+      const headers = { Accept: "text/csv" };
+      if (accessToken) headers["X-UniThreat-Token"] = accessToken;
+      const response = await fetch(link.href, { headers });
+      if (!response.ok) throw new Error(`export -> ${response.status}`);
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = "alerts.csv";
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (e) {
+      toastText("Could not export alerts: " + e.message, "export failed");
+    }
+  }
+
   // ------------------------------------------------------------------ boot
   window.addEventListener("resize", () => {
     renderTrafficChart(); renderDonut();
@@ -542,6 +570,8 @@
   }
   hydrate();
   checkUpdate();
+  $("export-csv").addEventListener("click", downloadAlertCsv);
+  setInterval(checkUpdate, 5000);
   connectWS();
   setInterval(pollStats, 1500);
 })();

@@ -1,155 +1,317 @@
 #!/usr/bin/env python
-"""UniThreat launcher.
+"""UniThreat Windows launcher.
 
-One click (desktop shortcut / UniThreat.vbs) starts a headless server and opens
-the browser at ``/control``. Everything else — choosing demo or live capture,
-starting/stopping it, monitoring, and shutting the app down — happens in the
-browser. Shutting down from the browser stops the server in this process, which
-releases the port; no terminal command is ever needed.
+The launcher owns the local FastAPI server, selects a free local port, waits
+until the API is genuinely reachable, and only then opens the browser control
+page. A second launch reopens the first instance. Shutting down from the
+browser stops this process and releases its port without terminal commands.
 
     python scripts/unithreat_app.py
 """
 from __future__ import annotations
 
+import ctypes
+import logging
 import os
-import socket
+import secrets
 import sys
-import tempfile
 import threading
 import time
 import webbrowser
 from dataclasses import replace
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from bootstrap import anchor_project_root
+from src.app_runtime import (
+    InstanceLock,
+    app_data_dir,
+    clear_runtime_state,
+    find_running_instance,
+    local_base_url,
+    port_available,
+    reserve_available_port,
+    wait_for_health,
+    write_runtime_state,
+)
 from src.config import load_config
 from src.network import detect_local_network, resolve_auto_network
 
 
+LOGGER = logging.getLogger("unithreat")
+
+
 def _port_busy(host: str, port: int) -> bool:
-    probe_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
+    """Backward-compatible probe used by the launcher test suite."""
+    return not port_available(host, port)
+
+
+def _ensure_console_streams() -> None:
+    """Keep windowed PyInstaller builds safe if library code writes to stdout."""
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
+
+def _configure_logging() -> Path:
+    """Write a persistent rotating log so packaged startup failures are visible."""
+    log_dir = app_data_dir() / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_path = log_dir / "unithreat.log"
+    LOGGER.setLevel(logging.INFO)
+    LOGGER.propagate = False
+    if not any(getattr(handler, "_unithreat_handler", False)
+               for handler in LOGGER.handlers):
+        handler = RotatingFileHandler(
+            log_path, maxBytes=1_000_000, backupCount=3, encoding="utf-8")
+        handler.setFormatter(logging.Formatter(
+            "%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        handler._unithreat_handler = True  # type: ignore[attr-defined]
+        LOGGER.addHandler(handler)
+    return log_path
+
+
+def _show_native_error(message: str, log_path: Path | None = None) -> None:
+    """Show failures even when the browser could not be opened."""
+    text = message
+    if log_path is not None:
+        text += f"\n\nDetails were written to:\n{log_path}"
+    LOGGER.error(message)
+    quiet = os.environ.get("UNITTHREAT_NO_BROWSER", "").strip() in (
+        "1", "true", "yes")
+    if os.name == "nt" and not quiet:
+        try:
+            ctypes.windll.user32.MessageBoxW(None, text, "UniThreat", 0x10)
+            return
+        except Exception:
+            pass
+    print(text, file=sys.stderr)
+
+
+def _browser_enabled() -> bool:
+    return os.environ.get("UNITTHREAT_NO_BROWSER", "").strip() not in (
+        "1", "true", "yes")
+
+
+def _open_browser(url: str) -> bool:
     try:
-        with socket.create_connection((probe_host, port), timeout=0.4):
-            return True
-    except OSError:
+        return bool(webbrowser.open(url, new=2))
+    except Exception:
         return False
 
 
-def _show_error_page(message: str, url: str) -> None:
-    page = Path(tempfile.gettempdir()) / "unithreat-launcher.html"
-    page.write_text(
-        "<!doctype html><meta charset='utf-8'>"
-        "<title>UniThreat</title>"
-        "<style>body{background:#0a0e13;color:#d7e1ea;font:15px/1.6 "
-        "'Segoe UI',sans-serif;display:grid;place-items:center;min-height:100vh;"
-        "margin:0}div{max-width:440px;padding:28px;border:1px solid #1e2833;"
-        "border-radius:12px;background:#10161d}h1{font-size:17px;letter-spacing:"
-        "2px;color:#22d3ee;margin:0 0 12px}p{color:#9fb0c0}a{color:#22d3ee}"
-        "</style><div><h1>UNITTHREAT</h1><p>" + message + "</p><p><a href='" +
-        url + "'>Open the app</a></p></div>", encoding="utf-8")
-    webbrowser.open(page.as_uri())
+def _server_address(server, fallback_host: str,
+                    fallback_port: int) -> tuple[str, int]:
+    """Read the actual bound address from uvicorn after startup."""
+    for running_server in getattr(server, "servers", []) or []:
+        for bound_socket in getattr(running_server, "sockets", []) or []:
+            try:
+                address = bound_socket.getsockname()
+                return str(address[0]), int(address[1])
+            except (OSError, TypeError, ValueError, IndexError):
+                continue
+    return str(fallback_host), int(fallback_port)
 
 
 def run_launcher() -> int:
-    if sys.stdout is None:
-        sys.stdout = open(os.devnull, "w")
-    if sys.stderr is None:
-        sys.stderr = open(os.devnull, "w")
-
-    root = anchor_project_root()
-    config = load_config(root / "config.yaml")
-    net = detect_local_network()
-    if net is not None:
-        config = resolve_auto_network(config, net)
-    # The browser chooses the mode; never autostart a capture behind its back.
-    config = replace(config, capture=replace(config.capture, autostart=False))
-
-    if getattr(sys, "frozen", False):
-        # A one-file exe extracts into a temp folder on every launch; keep the
-        # alert history somewhere persistent instead.
-        appdata = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / \
-            "UniThreat"
-        alerts_dir = appdata / "data" / "alerts"
-        alerts_dir.mkdir(parents=True, exist_ok=True)
-        config.alerts.persistence.path = str(alerts_dir / "alerts.db")
-
-    host, port = config.server.host, config.server.port
-    dashboard = f"http://127.0.0.1:{port}"
-    if _port_busy(host, port):
-        _show_error_page(
-            "UniThreat is already running on port " + str(port) +
-            ". Open the existing session below.", dashboard + "/control")
+    _ensure_console_streams()
+    try:
+        log_path = _configure_logging()
+    except Exception as exc:
+        _show_native_error(
+            "UniThreat could not initialise its local application data or "
+            f"diagnostic log.\n\n{type(exc).__name__}: {exc}",
+            None)
         return 1
+    lock = InstanceLock()
+    server = None
+    server_thread = None
+    reserved_port = None
+    stop_watcher = threading.Event()
+    access_token = secrets.token_urlsafe(32)
 
-    import uvicorn
-    from src.server.app import create_app
+    try:
+        root = anchor_project_root()
+        config = load_config(root / "config.yaml")
+        net = detect_local_network()
+        if net is not None:
+            config = resolve_auto_network(config, net)
+        # The browser chooses the mode; never autostart a capture behind its back.
+        config = replace(config, capture=replace(config.capture, autostart=False))
 
-    holder: dict = {}
+        if not lock.acquire():
+            existing = find_running_instance(
+                config.server.port, timeout=30.0,
+                preferred_url=local_base_url(
+                    config.server.host, config.server.port))
+            if existing is not None:
+                url = existing.get("url") or local_base_url(
+                    config.server.host, existing["port"])
+                url = url.rstrip("/") + "/control"
+                LOGGER.info("Reopening existing UniThreat instance at %s", url)
+                if _browser_enabled() and not _open_browser(url):
+                    _show_native_error(
+                        f"UniThreat is already running, but the browser could not "
+                        f"be opened. Open this address manually:\n{url}", log_path)
+                return 0
+            # The first instance may have exited while we were waiting for it
+            # to finish starting. Try the lock once more before reporting a
+            # misleading "already running" condition.
+            if not lock.acquire():
+                _show_native_error(
+                    "UniThreat is already running, but its local address could "
+                    "not be found. Close the existing UniThreat process and "
+                    "try again.",
+                    log_path)
+                return 1
+            LOGGER.info("The previous UniThreat instance exited during startup")
 
-    def request_shutdown() -> None:
-        server = holder.get("server")
+        if getattr(sys, "frozen", False):
+            try:
+                from src.updater import clear_update_status, read_update_status
+                previous_update = read_update_status()
+                if previous_update:
+                    clear_update_status()
+                    if previous_update.get("status") == "failed":
+                        _show_native_error(
+                            "The last UniThreat update could not be completed."
+                            "\n\n" + str(previous_update.get("message") or
+                                          "No further details are available."),
+                            log_path)
+                    else:
+                        LOGGER.info("Previous update completed successfully")
+            except Exception:
+                LOGGER.exception("Could not read the previous update status")
+
+        if getattr(sys, "frozen", False):
+            # Keep alert history and logs outside the temporary extraction folder.
+            alerts_dir = app_data_dir() / "data" / "alerts"
+            alerts_dir.mkdir(parents=True, exist_ok=True)
+            config.alerts.persistence.path = str(alerts_dir / "alerts.db")
+
+        # Bind the selected port before loading the application so no other
+        # process can claim it between selection and Uvicorn startup. Uvicorn
+        # receives this already-reserved socket below.
+        reserved_port = reserve_available_port(
+            config.server.host, config.server.port)
+        if reserved_port.fallback_reason:
+            LOGGER.warning(
+                "Using local port %s: %s",
+                reserved_port.port, reserved_port.fallback_reason)
+        config.server.port = reserved_port.port
+        write_runtime_state(
+            reserved_port.port,
+            url=local_base_url(config.server.host, reserved_port.port),
+            token=access_token,
+            state="starting",
+            parent_pid=os.getppid())
+        LOGGER.info(
+            "UniThreat runtime record created for local port %s",
+            reserved_port.port)
+
+        import uvicorn
+        from src.server.app import create_app
+
+        holder: dict = {}
+
+        def request_shutdown() -> None:
+            running_server = holder.get("server")
+            if running_server is not None:
+                running_server.should_exit = True
+
+        app = create_app(
+            config, shutdown=request_shutdown, access_token=access_token)
+
+        server = uvicorn.Server(uvicorn.Config(
+            app, host=config.server.host, port=config.server.port,
+            log_level="warning", access_log=False,
+            timeout_graceful_shutdown=3,
+        ))
+        holder["server"] = server
+
+        def watch_network() -> None:
+            last = net.cidr if net else None
+            while not stop_watcher.wait(10.0):
+                current = detect_local_network()
+                cidr = current.cidr if current else None
+                if cidr and cidr != last:
+                    last = cidr
+                    try:
+                        app.state.state.refresh_network()
+                    except Exception:
+                        LOGGER.exception("Automatic network refresh failed")
+
+        threading.Thread(target=watch_network, name="ut-network-watch",
+                         daemon=True).start()
+
+        server_thread = threading.Thread(
+            target=lambda: server.run(sockets=[reserved_port.sock]),
+            name="ut-server", daemon=True)
+        server_thread.start()
+        deadline = time.time() + 30.0
+        while time.time() < deadline and not server.started:
+            if not server_thread.is_alive():
+                raise RuntimeError("The UniThreat server stopped during startup.")
+            time.sleep(0.05)
+        if not server.started:
+            raise RuntimeError("The UniThreat server did not become ready in 30 seconds.")
+
+        bound_host, actual_port = _server_address(
+            server, config.server.host, config.server.port)
+        if actual_port <= 0:
+            raise RuntimeError("The UniThreat server did not report its local port.")
+        config.server.port = actual_port
+        base_url = local_base_url(bound_host, actual_port)
+        app.state.server_port = actual_port
+        if not wait_for_health(base_url, timeout=10.0):
+            raise RuntimeError(
+                f"The UniThreat server started but {base_url} did not respond.")
+
+        write_runtime_state(
+            actual_port, url=base_url, token=access_token, state="ready",
+            parent_pid=os.getppid())
+        LOGGER.info("UniThreat is ready at %s", base_url)
+
+        if _browser_enabled():
+            if not _open_browser(base_url + "/control"):
+                _show_native_error(
+                    "UniThreat is running, but Windows could not open your "
+                    f"browser. Open this address manually:\n{base_url}/control",
+                    log_path)
+        try:
+            while server_thread.is_alive():
+                server_thread.join(timeout=0.5)
+        except KeyboardInterrupt:
+            server.should_exit = True
+            server_thread.join(timeout=15.0)
+        return 0
+    except Exception as exc:
+        LOGGER.exception("UniThreat launcher failed")
+        _show_native_error(
+            "UniThreat could not start.\n\n"
+            f"{type(exc).__name__}: {exc}\n\n"
+            "If another application uses port 8000, UniThreat will normally "
+            "switch to a free port automatically. The log below contains the "
+            "full technical details.",
+            log_path)
         if server is not None:
             server.should_exit = True
-
-    app = create_app(config, shutdown=request_shutdown)
-
-    def check_updates() -> None:
-        from src.updater import check_for_update
-        info = check_for_update()
-        app.state.update_info = info.as_dict() if info else None
-
-    threading.Thread(target=check_updates, name="ut-update-check",
-                     daemon=True).start()
-
-    server = uvicorn.Server(uvicorn.Config(
-        app, host=host, port=port, log_level="warning", access_log=False,
-        timeout_graceful_shutdown=3,
-    ))
-    holder["server"] = server
-
-    def watch_network() -> None:
-        last = net.cidr if net else None
-        while not stop_watcher.wait(10.0):
-            current = detect_local_network()
-            cidr = current.cidr if current else None
-            if cidr and cidr != last:
-                last = cidr
-                app.state.state.refresh_network()
-
-    stop_watcher = threading.Event()
-    threading.Thread(target=watch_network, name="ut-network-watch",
-                     daemon=True).start()
-
-    thread = threading.Thread(target=server.run, name="ut-server", daemon=True)
-    thread.start()
-    deadline = time.time() + 30.0
-    while time.time() < deadline and not server.started:
-        if not thread.is_alive():
-            print("UniThreat server failed to start", file=sys.stderr)
-            stop_watcher.set()
-            return 1
-        time.sleep(0.05)
-    if not server.started:
-        print("UniThreat server did not become ready in 30 seconds",
-              file=sys.stderr)
-        server.should_exit = True
-        thread.join(timeout=10.0)
-        stop_watcher.set()
+        if server_thread is not None:
+            server_thread.join(timeout=5.0)
         return 1
-
-    webbrowser.open(dashboard + "/control")
-    try:
-        while thread.is_alive():
-            thread.join(timeout=0.5)
-    except KeyboardInterrupt:
-        server.should_exit = True
-        thread.join(timeout=15.0)
     finally:
         stop_watcher.set()
-    return 0
+        if reserved_port is not None:
+            try:
+                reserved_port.sock.close()
+            except OSError:
+                pass
+        clear_runtime_state()
+        lock.release()
 
 
 if __name__ == "__main__":

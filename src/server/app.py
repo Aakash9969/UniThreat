@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import hmac
 import io
 import os
 import sys
@@ -10,9 +11,12 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import (
+    FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect,
+)
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 import src.updater as updater
@@ -21,9 +25,11 @@ from src import __version__
 from src.config import Config, load_config
 from src.server.state import AppState
 from src.updater import (
-    UpdateInfo, check_for_update, download_update, is_frozen,
-    launch_replacement, prepare_replacement,
+    UpdateInfo, check_for_update, cleanup_update_artifacts, download_update,
+    is_frozen, launch_replacement, prepare_installer_update,
+    prepare_replacement,
 )
+from src.app_runtime import is_installed_build, local_base_url
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -35,19 +41,66 @@ class StartRequest(BaseModel):
     direction: Optional[str] = None
 
 
-def create_app(config: Optional[Config] = None, shutdown=None) -> FastAPI:
+TOKEN_HEADER = "X-UniThreat-Token"
+
+
+def _authority_parts(value: str):
+    try:
+        parsed = urlsplit("//" + value)
+        return parsed.hostname, parsed.port
+    except ValueError:
+        return None, None
+
+
+def _allowed_hostnames(host: str) -> set[str]:
+    normalized = (host or "127.0.0.1").lower()
+    if normalized == "0.0.0.0":
+        return {"127.0.0.1", "localhost"}
+    if normalized == "::":
+        return {"::1"}
+    if normalized in ("127.0.0.1", "localhost"):
+        return {"127.0.0.1", "localhost"}
+    return {normalized}
+
+
+def _host_is_allowed(host_header: str, allowed: set[str]) -> bool:
+    hostname, _ = _authority_parts(host_header)
+    return bool(hostname and hostname.lower() in allowed)
+
+
+def _origin_matches_host(origin: str, host_header: str) -> bool:
+    try:
+        origin_url = urlsplit(origin)
+        host_url = urlsplit("//" + host_header)
+    except ValueError:
+        return False
+    if origin_url.scheme not in ("http", "https"):
+        return False
+    if not origin_url.hostname or not host_url.hostname:
+        return False
+    if origin_url.hostname.lower() != host_url.hostname.lower():
+        return False
+    origin_port = origin_url.port or (443 if origin_url.scheme == "https" else 80)
+    host_port = host_url.port or (443 if host_url.scheme == "https" else 80)
+    return origin_port == host_port
+
+
+def create_app(config: Optional[Config] = None, shutdown=None,
+               access_token: Optional[str] = None) -> FastAPI:
     config = config or load_config("config.yaml")
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         state: AppState = app.state.state
-        import asyncio
         state.hub.attach_loop(asyncio.get_running_loop())
         if config.capture.autostart:
             try:
                 state.start_capture()
             except Exception:
                 pass  # surfaced through /api/status capture.error
+        if is_frozen():
+            app.state.update_check_task = asyncio.create_task(
+                refresh_update_info())
         try:
             yield
         finally:
@@ -56,27 +109,71 @@ def create_app(config: Optional[Config] = None, shutdown=None) -> FastAPI:
     app = FastAPI(
         title="UniThreat",
         description="AI-based detection of cyber threats in unidirectional IP traffic",
-        version="0.1.0",
+        version=__version__,
         lifespan=lifespan,
     )
     app.state.state = AppState(config)
     app.state.shutdown = shutdown
     app.state.update_info = None
+    app.state.update_status = {
+        "status": "idle", "message": "", "version": "",
+    }
+    app.state.update_task = None
+    app.state.update_check_task = None
+    app.state.update_check_lock = asyncio.Lock()
+    app.state.access_token = access_token
+    app.state.allowed_hosts = _allowed_hostnames(config.server.host)
+    app.state.server_port = int(config.server.port)
+
+    @app.middleware("http")
+    async def protect_local_api(request: Request, call_next):
+        if access_token:
+            host_header = request.headers.get("host", "")
+            if not _host_is_allowed(host_header, app.state.allowed_hosts):
+                return JSONResponse(
+                    {"detail": "Invalid local Host header."}, status_code=403)
+            if request.url.path.startswith("/api/"):
+                origin = request.headers.get("origin")
+                if origin and not _origin_matches_host(origin, host_header):
+                    return JSONResponse(
+                        {"detail": "Cross-origin API access is not allowed."},
+                        status_code=403)
+                supplied = request.headers.get(TOKEN_HEADER, "")
+                if not hmac.compare_digest(supplied, access_token):
+                    return JSONResponse(
+                        {"detail": "Missing or invalid local API token."},
+                        status_code=401)
+        return await call_next(request)
 
     # ------------------------------------------------------------------ helpers
 
     def state() -> AppState:
         return app.state.state  # type: ignore[return-value]
 
+    async def refresh_update_info() -> Optional[UpdateInfo]:
+        """Refresh release metadata without overlapping network checks."""
+        async with app.state.update_check_lock:
+            info = await asyncio.to_thread(check_for_update)
+            if info is not None:
+                app.state.update_info = info.as_dict()
+            return info
+
+    def render_page(path: Path) -> HTMLResponse:
+        html = path.read_text(encoding="utf-8").replace(
+            "__UNITTHREAT_TOKEN__", access_token or "")
+        return HTMLResponse(
+            html,
+            headers={"Cache-Control": "no-store, max-age=0"})
+
     # ------------------------------------------------------------------ pages
 
     @app.get("/", include_in_schema=False)
     async def index():
-        return FileResponse(_STATIC_DIR / "index.html")
+        return render_page(_STATIC_DIR / "index.html")
 
     @app.get("/control", include_in_schema=False)
     async def control_page():
-        return FileResponse(_STATIC_DIR / "control.html")
+        return render_page(_STATIC_DIR / "control.html")
 
     @app.get("/favicon.ico", include_in_schema=False)
     async def favicon():
@@ -277,17 +374,18 @@ def create_app(config: Optional[Config] = None, shutdown=None) -> FastAPI:
             "current": __version__,
             "frozen": is_frozen(),
             "update": app.state.update_info,
+            "update_state": app.state.update_status,
             "error": updater.LAST_ERROR,
         }
 
     @app.post("/api/app/update/check")
     async def api_app_update_check():
-        info = check_for_update()
-        app.state.update_info = info.as_dict() if info else None
+        await refresh_update_info()
         return {
             "current": __version__,
             "frozen": is_frozen(),
             "update": app.state.update_info,
+            "update_state": app.state.update_status,
             "error": updater.LAST_ERROR,
         }
 
@@ -296,27 +394,96 @@ def create_app(config: Optional[Config] = None, shutdown=None) -> FastAPI:
         if not is_frozen():
             raise HTTPException(
                 409, "Self-updates are available in the Windows app only.")
-        info = check_for_update()
-        if info is None and app.state.update_info:
+        active_task = app.state.update_task
+        if active_task is not None and not active_task.done():
+            raise HTTPException(409, "An update is already being installed.")
+
+        info: Optional[UpdateInfo] = None
+        if app.state.update_info:
             info = UpdateInfo(**app.state.update_info)
         if info is None:
+            checked = await refresh_update_info()
+            info = checked
+        if info is None:
             raise HTTPException(404, "No newer release is available.")
-        try:
-            new_exe = download_update(info)
-            script = prepare_replacement(new_exe, Path(sys.executable),
-                                         os.getpid())
-            launch_replacement(script)
-        except Exception as exc:
-            raise HTTPException(500, f"update failed: {exc}")
-        if app.state.shutdown is not None:
-            state().hub.broadcast_shutdown()
-            app.state.shutdown()
-        return {"ok": True, "version": info.version, "restarting": True}
+
+        async def install_update() -> None:
+            new_exe: Optional[Path] = None
+            script: Optional[Path] = None
+            launched = False
+            try:
+                app.state.update_status = {
+                    "status": "downloading",
+                    "message": "Downloading and verifying the update…",
+                    "version": info.version,
+                }
+                new_exe = await asyncio.to_thread(download_update, info)
+                app.state.update_status = {
+                    "status": "installing",
+                    "message": "Installing the verified update…",
+                    "version": info.version,
+                }
+                if is_installed_build():
+                    script = prepare_installer_update(
+                        new_exe, Path(sys.executable), os.getpid(), info.version)
+                else:
+                    # A one-file PyInstaller build runs the Python child under a
+                    # parent bootloader that also owns the EXE image. Both must
+                    # exit before the portable executable can be replaced.
+                    parent_pid = os.getppid() if os.getppid() > 0 else None
+                    script = prepare_replacement(
+                        new_exe, Path(sys.executable), os.getpid(), info.version,
+                        parent_pid=parent_pid)
+                launch_replacement(script)
+                launched = True
+                app.state.update_status = {
+                    "status": "restarting",
+                    "message": "The update is installed. UniThreat is restarting.",
+                    "version": info.version,
+                }
+            except Exception as exc:
+                app.state.update_status = {
+                    "status": "failed",
+                    "message": f"Update failed: {exc}",
+                    "version": info.version,
+                }
+                if script is not None:
+                    cleanup_update_artifacts(script)
+                if new_exe is not None:
+                    cleanup_update_artifacts(new_exe.parent)
+            if launched:
+                try:
+                    state().hub.broadcast_shutdown()
+                except Exception:
+                    pass
+                callback = app.state.shutdown
+                if callback is not None:
+                    callback()
+
+        app.state.update_task = asyncio.create_task(install_update())
+        return JSONResponse(
+            {
+                "ok": True,
+                "version": info.version,
+                "restarting": True,
+                "update_state": app.state.update_status,
+            },
+            status_code=202,
+        )
 
     # ------------------------------------------------------------------ WebSocket
 
     @app.websocket("/ws")
     async def ws_endpoint(websocket: WebSocket):
+        if access_token:
+            host_header = websocket.headers.get("host", "")
+            origin = websocket.headers.get("origin")
+            supplied = websocket.query_params.get("token", "")
+            if (not _host_is_allowed(host_header, app.state.allowed_hosts)
+                    or (origin and not _origin_matches_host(origin, host_header))
+                    or not hmac.compare_digest(supplied, access_token)):
+                await websocket.close(code=1008)
+                return
         await websocket.accept()
         s = state()
         queue = s.hub.subscribe()

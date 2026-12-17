@@ -3,13 +3,18 @@
 
 (function () {
   const $ = (id) => document.getElementById(id);
+  const tokenMeta = document.querySelector('meta[name="unithreat-token"]');
+  const accessToken = tokenMeta ? tokenMeta.content : "";
   const modeInputs = Array.from(document.querySelectorAll('input[name="mode"]'));
   let confirming = false;
   let starting = false;
   let running = false;
 
   async function api(path, opts) {
-    const res = await fetch(path, opts);
+    const options = Object.assign({}, opts || {});
+    options.headers = Object.assign({}, options.headers || {});
+    if (accessToken) options.headers["X-UniThreat-Token"] = accessToken;
+    const res = await fetch(path, options);
     let body = null;
     try { body = await res.json(); } catch (e) { body = null; }
     if (!res.ok) {
@@ -49,13 +54,49 @@
     if (!data) return;
     $("app-version").textContent = "v" + data.current;
     const info = data.update;
+    const updateState = data.update_state || { status: "idle" };
+    const button = $("update-now");
+
+    if (updateState.status === "restarting") {
+      $("start-view").hidden = true;
+      $("stopped-title").textContent = "Updating UniThreat";
+      $("stopped-body").textContent =
+        "The verified update is installed. UniThreat will open automatically.";
+      $("stopped-view").hidden = false;
+      return;
+    }
+    if (updateState.status === "downloading" ||
+        updateState.status === "installing") {
+      $("update-text").textContent = updateState.message ||
+        "Preparing the update…";
+      $("update-banner").hidden = false;
+      button.disabled = true;
+      button.textContent = updateState.status === "downloading"
+        ? "Downloading…" : "Installing…";
+      return;
+    }
+    if (updateState.status === "failed") {
+      showError(updateState.message || "The update could not be completed.");
+      button.disabled = false;
+      button.textContent = "Retry update";
+      if (info) {
+        $("update-text").textContent = "UniThreat v" + info.version +
+          " is available (" + info.size_mb + " MB).";
+        $("update-banner").hidden = false;
+      }
+      return;
+    }
     if (!data.frozen || !info) {
       $("update-banner").hidden = true;
+      button.disabled = false;
+      button.textContent = "Update now";
       return;
     }
     $("update-text").textContent = "UniThreat v" + info.version +
-      " is available (" + info.size_mb + " MB).";
+      " (" + info.size_mb + " MB).";
     $("update-banner").hidden = false;
+    button.disabled = false;
+    button.textContent = "Update now";
   }
 
   function updateRunning(status) {
@@ -64,6 +105,11 @@
     pill.textContent = running ? "SENSOR LIVE" : "SENSOR IDLE";
     pill.classList.toggle("live", running);
     $("start-label").textContent = running ? "Open dashboard" : "Start detection";
+    if (status.url) {
+      $("endpoint-value").textContent = status.url.replace(/^https?:\/\//, "");
+    } else if (status.port) {
+      $("endpoint-value").textContent = "127.0.0.1:" + status.port;
+    }
   }
 
   async function hydrate() {
@@ -174,11 +220,8 @@
       btn.textContent = "Update now";
       return;
     }
-    $("start-view").hidden = true;
-    $("stopped-title").textContent = "Updating UniThreat";
-    $("stopped-body").textContent =
-      "The new version will open automatically. You can close this tab.";
-    $("stopped-view").hidden = false;
+    btn.disabled = true;
+    btn.textContent = "Preparing update…";
   });
 
   $("shutdown-app").addEventListener("click", async () => {
@@ -221,4 +264,7 @@
   window.setInterval(async () => {
     try { updateRunning(await api("/api/app/status")); } catch (e) { /* offline */ }
   }, 2500);
+  window.setInterval(async () => {
+    try { applyUpdate(await api("/api/app/update")); } catch (e) { /* offline */ }
+  }, 3000);
 })();
