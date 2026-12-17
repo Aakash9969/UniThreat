@@ -328,6 +328,27 @@ def _ps_quote(value: str) -> str:
     return "'" + str(value).replace("'", "''") + "'"
 
 
+def _powershell_hash_function() -> str:
+    """Return a module-independent SHA-256 helper for detached scripts.
+
+    ``Get-FileHash`` is unavailable in some stripped Windows PowerShell
+    environments. The .NET cryptography API is present in both Windows
+    PowerShell and PowerShell Core and has no module-loading dependency.
+    """
+    return (
+        "function Get-Sha256Hex {\n"
+        "  param([string]$Path)\n"
+        "  $stream = [System.IO.File]::OpenRead($Path)\n"
+        "  try {\n"
+        "    $sha = [System.Security.Cryptography.SHA256]::Create()\n"
+        "    try { $bytes = $sha.ComputeHash($stream) } "
+        "finally { $sha.Dispose() }\n"
+        "  } finally { $stream.Dispose() }\n"
+        "  return ([System.BitConverter]::ToString($bytes)).Replace('-', '')\n"
+        "}\n"
+    )
+
+
 def _powershell_status_writer(status_path: Path, version: str,
                              result_path: Optional[Path] = None) -> str:
     result_path = result_path or update_result_path()
@@ -377,7 +398,8 @@ def prepare_replacement(new_exe: Path, current_exe: Path, pid: int,
         f"$backupExe = {_ps_quote(str(backup_exe))}\n"
         f"$workDir = {_ps_quote(str(work_dir))}\n"
         f"$expectedHash = {_ps_quote(expected_hash)}\n"
-        + _powershell_status_writer(status_path, version) +
+        + _powershell_hash_function() +
+        _powershell_status_writer(status_path, version) +
         "$success = $false\n"
         "$failureMessage = 'The update could not be completed.'\n"
         "try {\n"
@@ -394,8 +416,7 @@ def prepare_replacement(new_exe: Path, current_exe: Path, pid: int,
         "throw \"The UniThreat process $processId did not exit in time.\" }\n"
         "  }\n"
         "  Copy-Item -LiteralPath $newExe -Destination $stagedExe -Force\n"
-        "  $actualHash = (Get-FileHash -LiteralPath $stagedExe "
-        "-Algorithm SHA256).Hash\n"
+        "  $actualHash = Get-Sha256Hex $stagedExe\n"
         "  if ($actualHash -ine $expectedHash) { "
         "throw 'The replacement executable failed SHA-256 verification.' }\n"
         "  for ($i = 0; $i -lt 120; $i++) {\n"
@@ -414,8 +435,7 @@ def prepare_replacement(new_exe: Path, current_exe: Path, pid: int,
         "      Start-Sleep -Milliseconds 500\n"
         "    }\n"
         "  }\n"
-        "  $actualHash = (Get-FileHash -LiteralPath $currentExe "
-        "-Algorithm SHA256).Hash\n"
+        "  $actualHash = Get-Sha256Hex $currentExe\n"
         "  if ($actualHash -ine $expectedHash) { "
         "throw 'The installed executable failed SHA-256 verification.' }\n"
         "  Remove-Item -LiteralPath $backupExe -Force "
@@ -483,7 +503,8 @@ def prepare_installer_update(new_setup: Path, current_exe: Path,
         f"$backupDir = {_ps_quote(str(work_dir / 'previous-install'))}\n"
         f"$expectedHash = {_ps_quote(expected_hash)}\n"
         f"$targetVersion = {_ps_quote(version)}\n"
-        + _powershell_status_writer(status_path, version) +
+        + _powershell_hash_function() +
+        _powershell_status_writer(status_path, version) +
         "$success = $false\n"
         "$backupReady = $false\n"
         "$restored = $false\n"
@@ -499,8 +520,7 @@ def prepare_installer_update(new_setup: Path, current_exe: Path,
         "throw 'The running UniThreat process did not exit in time.' }\n"
         "  if (-not (Test-Path -LiteralPath $currentExe)) { "
         "throw 'The current UniThreat executable is missing.' }\n"
-        "  $oldExeHash = (Get-FileHash -LiteralPath $currentExe "
-        "-Algorithm SHA256).Hash\n"
+        "  $oldExeHash = Get-Sha256Hex $currentExe\n"
         "  Remove-Item -LiteralPath $backupDir -Recurse -Force "
         "-ErrorAction SilentlyContinue\n"
         "  Copy-Item -LiteralPath $installDir -Destination $backupDir "
@@ -509,13 +529,11 @@ def prepare_installer_update(new_setup: Path, current_exe: Path,
         f"{_ps_quote(current_exe.name)}\n"
         "  if (-not (Test-Path -LiteralPath $backupExe)) { "
         "throw 'The previous installation could not be backed up.' }\n"
-        "  $backupHash = (Get-FileHash -LiteralPath $backupExe "
-        "-Algorithm SHA256).Hash\n"
+        "  $backupHash = Get-Sha256Hex $backupExe\n"
         "  if ($backupHash -ine $oldExeHash) { "
         "throw 'The previous installation backup failed verification.' }\n"
         "  $backupReady = $true\n"
-        "  $actualHash = (Get-FileHash -LiteralPath $newSetup "
-        "-Algorithm SHA256).Hash\n"
+        "  $actualHash = Get-Sha256Hex $newSetup\n"
         "  if ($actualHash -ine $expectedHash) { "
         "throw 'The update installer failed SHA-256 verification.' }\n"
         "  $setupArguments = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART "
@@ -542,8 +560,7 @@ def prepare_installer_update(new_setup: Path, current_exe: Path,
         "      Remove-Item -LiteralPath $installDir -Recurse -Force\n"
         "      Copy-Item -LiteralPath $backupDir -Destination $installDir "
         "-Recurse -Force\n"
-        "      $restoredHash = (Get-FileHash -LiteralPath $currentExe "
-        "-Algorithm SHA256).Hash\n"
+        "      $restoredHash = Get-Sha256Hex $currentExe\n"
         "      if ($restoredHash -ine $oldExeHash) { "
         "throw 'The restored executable failed SHA-256 verification.' }\n"
         "      $restored = $true\n"
@@ -568,8 +585,8 @@ def prepare_installer_update(new_setup: Path, current_exe: Path,
         "}\n"
         "$canRelaunch = $success -or $restored\n"
         "if (-not $canRelaunch -and (Test-Path -LiteralPath $currentExe)) {\n"
-        "  try { $currentHash = (Get-FileHash -LiteralPath $currentExe "
-        "-Algorithm SHA256).Hash } catch { $currentHash = '' }\n"
+        "  try { $currentHash = Get-Sha256Hex $currentExe } "
+        "catch { $currentHash = '' }\n"
         "  $canRelaunch = ($currentHash -eq $oldExeHash)\n"
         "}\n"
         "if ($canRelaunch) {\n"
@@ -597,8 +614,12 @@ def launch_replacement(script: Path) -> None:
     # application's console and process group.
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | \
         getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    system_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+    powershell = system_root / "System32" / "WindowsPowerShell" / "v1.0" / \
+        "powershell.exe"
+    executable = str(powershell) if powershell.is_file() else "powershell"
     subprocess.Popen(
-        ["powershell", "-NoProfile", "-WindowStyle", "Hidden",
+        [executable, "-NoProfile", "-WindowStyle", "Hidden",
          "-ExecutionPolicy", "Bypass", "-File", str(script)],
         creationflags=flags,
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

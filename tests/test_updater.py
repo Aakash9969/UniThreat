@@ -113,7 +113,9 @@ def test_replacement_script_verifies_hash_and_relaunches(tmp_path):
     assert "4242" in text and "4343" in text
     assert str(new) in text and str(current) in text
     assert hashlib.sha256(new.read_bytes()).hexdigest() in text
-    assert "Get-FileHash" in text
+    assert "Get-Sha256Hex" in text
+    assert "ComputeHash" in text
+    assert "Get-FileHash" not in text
     assert "[System.IO.File]::Replace" in text
     assert ".previous" in text
     assert "Remove-Item" in text
@@ -162,7 +164,9 @@ def test_installer_update_script_backs_up_installs_and_relaunches(tmp_path):
     assert "4242" in text
     assert str(setup) in text and str(current) in text
     assert hashlib.sha256(setup.read_bytes()).hexdigest() in text
-    assert "Get-FileHash" in text
+    assert "Get-Sha256Hex" in text
+    assert "ComputeHash" in text
+    assert "Get-FileHash" not in text
     assert "/VERYSILENT" in text
     assert "/DIR=" in text
     assert "previous-install" in text

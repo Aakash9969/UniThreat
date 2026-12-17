@@ -133,7 +133,9 @@ def main() -> int:
                                      not args.setup.is_file()):
         raise SystemExit("installed mode requires --setup")
 
-    with tempfile.TemporaryDirectory(prefix="unithreat-update-smoke-") as temp:
+    with tempfile.TemporaryDirectory(
+            prefix="unithreat-update-smoke-",
+            ignore_cleanup_errors=True) as temp:
         root = Path(temp)
         local_root = root / "LocalAppData"
         local_root.mkdir()
@@ -159,6 +161,7 @@ def main() -> int:
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL)
         relaunched_pid = 0
+        original_pid = 0
         try:
             state = _wait_runtime(local_root, timeout=args.timeout)
             original_pid = int(state["pid"])
@@ -199,9 +202,26 @@ def main() -> int:
             try:
                 status = _read_json(_status_path(local_root))
                 if status and status.get("status") == "failed":
-                    print("updater status:", status.get("message"), file=sys.stderr)
+                    message = str(status.get("message") or status)
+                    print("updater status:", message, file=sys.stderr)
+                    print(f"::error title=Self-update failed::{message}")
             except Exception:
                 pass
+            # A failed updater deliberately reopens the previous application.
+            # Stop that relaunched process before the temporary directory is
+            # removed so Windows can release its executable and log handles.
+            runtime = _read_json(_runtime_path(local_root))
+            if runtime is None:
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline and runtime is None:
+                    time.sleep(0.1)
+                    runtime = _read_json(_runtime_path(local_root))
+            if runtime:
+                runtime_pid = int(runtime.get("pid") or 0)
+                if runtime_pid and runtime_pid != original_pid:
+                    if args.mode == "portable":
+                        _stop_pid(int(runtime.get("parent_pid") or 0))
+                    _stop_pid(runtime_pid)
             if relaunched_pid:
                 _stop_pid(relaunched_pid)
             if process.poll() is None:
